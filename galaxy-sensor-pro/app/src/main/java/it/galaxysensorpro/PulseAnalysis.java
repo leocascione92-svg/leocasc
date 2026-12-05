@@ -21,7 +21,7 @@ public final class PulseAnalysis {
         long end=ts[n-1];
         // Evaluate recent 10–16 s windows independently; no stitching across contact changes.
         // Search latest 24 seconds, prefer recent coherent windows.
-        for(int offset=0;offset<=10;offset+=2){
+        for(int offset=0;offset<=4;offset+=2){
             long b=end-offset*1_000_000_000L;
             int stop=n;while(stop>0&&ts[stop-1]>b)stop--;
             for(int seconds:new int[]{12,10,16,24}){
@@ -38,6 +38,12 @@ public final class PulseAnalysis {
             }
         }
         if(!Double.isFinite(best.bpm)&&best.waveform.length==0)best=analyzeWindow(ts,raw);
+        if(!Double.isFinite(best.bpm)){
+            int a=0;while(a<n-1&&end-ts[a]>14_000_000_000L)a++;
+            Result candidate=analyzeWindow(Arrays.copyOfRange(ts,a,n),Arrays.copyOfRange(raw,a,n));
+            Result spectral=spectralFallback(candidate);
+            if(Double.isFinite(spectral.bpm))best=spectral;
+        }
         return best;
     }
     private static Result analyzeWindow(long[] ts,float[] raw) {
@@ -129,6 +135,38 @@ public final class PulseAnalysis {
         r.perfusion=100*rms/Math.abs(dc);
         r.state="Periodicità ottica rilevata";
         return r;
+    }
+
+    private static double[] spectrum(float[] x,int start,int end){
+        int n=end-start;double[] p=new double[65];if(n<200)return p;
+        double mean=0;for(int i=start;i<end;i++)mean+=x[i];mean/=n;
+        double[] a=new double[n];
+        for(int i=0;i<n;i++)a[i]=(x[start+i]-mean)*(.5-.5*Math.cos(2*Math.PI*i/(n-1)));
+        for(int k=0;k<p.length;k++){
+            double f=.5+.05*k,theta=2*Math.PI*f/FS,co=2*Math.cos(theta),q0=0,q1=0,q2=0;
+            for(double v:a){q0=v+co*q1-q2;q2=q1;q1=q0;}
+            p[k]=Math.max(0,q1*q1+q2*q2-co*q1*q2);
+        }return p;
+    }
+    private static int strongest(double[] p){int k=0;for(int i=1;i<p.length;i++)if(p[i]>p[k])k=i;return k;}
+    private static Result spectralFallback(Result r){
+        if(Double.isFinite(r.bpm)||r.waveform.length<600)return r;
+        float[] z=r.waveform;int begin=25,end=z.length-25,mid=(begin+end)/2;
+        double[] p=spectrum(z,begin,end);int k=strongest(p);
+        if(k<2||k>=p.length-2)return r;
+        double total=0,local=0;for(int i=0;i<p.length;i++){total+=p[i];if(Math.abs(i-k)<=2)local+=p[i];}
+        if(total<=0||local/total<.65)return r;
+        int k1=strongest(spectrum(z,begin,mid)),k2=strongest(spectrum(z,mid,end));
+        if(Math.abs(k1-k)>2||Math.abs(k2-k)>2)return r;
+        double den=p[k-1]-2*p[k]+p[k+1],fraction=0;
+        if(Math.abs(den)>1e-12)fraction=Math.max(-.5,Math.min(.5,.5*(p[k-1]-p[k+1])/den));
+        double hz=.5+.05*(k+fraction);int lag=(int)Math.round(FS/hz);
+        double ab=0,aa=0,bb=0;for(int i=begin;i<end-lag;i++){double a=z[i],b=z[i+lag];ab+=a*b;aa+=a*a;bb+=b*b;}
+        double corr=aa>0&&bb>0?ab/Math.sqrt(aa*bb):0;
+        if(corr<.65)return r;
+        r.bpm=60*hz;r.interval=1000/hz;r.correlation=corr;r.state="Stima spettrale concordante (sperimentale)";
+        // No peak-derived RMSSD or ratio-of-ratios from this fallback.
+        r.rmssd=Double.NaN;r.perfusion=Double.NaN;return r;
     }
     public static void main(String[] args) throws Exception {
         int n=1500;long[] t=new long[n];float[] x=new float[n];
