@@ -1,0 +1,115 @@
+package it.galaxysensorpro;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+
+/** Experimental optical pulse analysis, no medical calibration. */
+public final class PulseAnalysis {
+    public static final int FS=50;
+    public static final class Result {
+        public float[] waveform=new float[0];
+        public double bpm=Double.NaN, interval=Double.NaN, rmssd=Double.NaN, perfusion=Double.NaN;
+        public double correlation=Double.NaN, hz=Double.NaN;
+        public int beats;
+        public String state="Dati insufficienti";
+    }
+    public static Result analyze(long[] ts,float[] raw) {
+        Result r=new Result();
+        int n=Math.min(ts.length,raw.length);
+        if(n<100)return r;
+        for(int i=1;i<n;i++)if(ts[i]<=ts[i-1]){r.state="Timestamp non monotoni";return r;}
+        double duration=(ts[n-1]-ts[0])/1e9;
+        if(duration<=0)return r;
+        r.hz=(n-1)/duration;
+        if(r.hz<15){r.state="Campionamento insufficiente";return r;}
+        int start=0;
+        while(start<n-1 && ts[n-1]-ts[start]>30_000_000_000L)start++;
+        int len=(int)((ts[n-1]-ts[start])/(1e9/FS))+1;
+        if(len<FS*10)return r;
+        double[] x=new double[len];
+        int j=start;long maxgap=0;double dc=0;int clipped=0;
+        for(int k=0;k<len;k++){
+            long t=ts[start]+k*20_000_000L;
+            while(j+1<n-1&&ts[j+1]<t)j++;
+            long gap=ts[j+1]-ts[j];maxgap=Math.max(maxgap,gap);
+            if(!Float.isFinite(raw[j])||!Float.isFinite(raw[j+1])){r.state="Campioni non validi";return r;}
+            double a=(t-ts[j])/(double)gap;
+            x[k]=raw[j]+a*(raw[j+1]-raw[j]);dc+=x[k];
+            if(x[k]<=0||x[k]>=524287)clipped++;
+        }
+        dc/=len;
+        if(maxgap>200_000_000L||clipped>len*.05){r.state="Interruzioni o saturazione ottica";return r;}
+        // Centered moving average subtracts baseline; short average attenuates noise.
+        double[] sum=new double[len+1],y=new double[len],z=new double[len];
+        for(int i=0;i<len;i++)sum[i+1]=sum[i]+x[i];
+        for(int i=0;i<len;i++){int a=Math.max(0,i-50),b=Math.min(len,i+51);y[i]=x[i]-(sum[b]-sum[a])/(b-a);}
+        double ss=0;
+        r.waveform=new float[len];
+        for(int i=0;i<len;i++){
+            int a=Math.max(0,i-2),b=Math.min(len-1,i+2);double q=0;
+            for(int k=a;k<=b;k++)q+=y[k];
+            z[i]=q/(b-a+1);r.waveform[i]=(float)z[i];ss+=z[i]*z[i];
+        }
+        double rms=Math.sqrt(ss/len);
+        if(rms<2||Math.abs(dc)<1){r.state="Segnale piatto";return r;}
+        int lo=15,hi=100,trim=50;
+        double[] ac=new double[hi+1];double best=-1;int lag=0;
+        for(int l=lo;l<=hi;l++){
+            double ab=0,aa=0,bb=0;
+            for(int i=trim;i<len-trim-l;i++){double a=z[i],b=z[i+l];ab+=a*b;aa+=a*a;bb+=b*b;}
+            ac[l]=aa>0&&bb>0?ab/Math.sqrt(aa*bb):0;
+            if(ac[l]>best){best=ac[l];lag=l;}
+        }
+        // Prefer earliest strong local maximum to avoid a multiple of the pulse period.
+        for(int l=lo+1;l<hi;l++)if(ac[l]>=ac[l-1]&&ac[l]>=ac[l+1]&&ac[l]>=Math.max(.55,best*.86)){lag=l;break;}
+        r.correlation=ac[lag];
+        if(r.correlation<.55||lag==lo||lag==hi){r.state="Periodicità debole o fuori intervallo";return r;}
+        double refined=lag;
+        double den=ac[lag-1]-2*ac[lag]+ac[lag+1];
+        if(Math.abs(den)>1e-8)refined+=Math.max(-.5,Math.min(.5,.5*(ac[lag-1]-ac[lag+1])/den));
+        // Peak-to-peak intervals must agree with the correlation estimate.
+        ArrayList<Integer> peaks=new ArrayList<>();
+        int refractory=Math.max(10,(int)(lag*.55));
+        for(int i=trim+1;i<len-trim-1;i++){
+            if(z[i]<.25*rms||z[i]<z[i-1]||z[i]<=z[i+1])continue;
+            if(peaks.isEmpty()||i-peaks.get(peaks.size()-1)>=refractory)peaks.add(i);
+            else if(z[i]>z[peaks.get(peaks.size()-1)])peaks.set(peaks.size()-1,i);
+        }
+        ArrayList<Double> intervals=new ArrayList<>();int bad=0;
+        for(int i=1;i<peaks.size();i++){
+            int d=peaks.get(i)-peaks.get(i-1);
+            if(d>=.75*refined&&d<=1.25*refined)intervals.add(d*1000.0/FS);else bad++;
+        }
+        if(intervals.size()<5 || bad>Math.max(1,intervals.size()/4)){r.state="Picchi non coerenti";return r;}
+        double[] v=new double[intervals.size()];for(int i=0;i<v.length;i++)v[i]=intervals.get(i);
+        double[] sorted=v.clone();Arrays.sort(sorted);double med=sorted[sorted.length/2];
+        double estimate=60*FS/refined;
+        if(Math.abs(60000/med-estimate)>estimate*.12){r.state="Stima non coerente";return r;}
+        r.bpm=estimate;r.interval=1000*refined/FS;r.beats=peaks.size();
+        // PRV only if all intervals accepted and at least 20 seconds of usable signal.
+        if(bad==0&&duration>=20&&v.length>=10){
+            double sq=0;for(int i=1;i<v.length;i++){double d=v[i]-v[i-1];sq+=d*d;}
+            r.rmssd=Math.sqrt(sq/(v.length-1));
+        }
+        r.perfusion=100*rms/Math.abs(dc);
+        r.state="Periodicità ottica rilevata";
+        return r;
+    }
+    public static void main(String[] args) throws Exception {
+        int n=1500;long[] t=new long[n];float[] x=new float[n];
+        for(int i=0;i<n;i++){t[i]=i*20_000_000L;x[i]=(float)(300000+900*Math.sin(2*Math.PI*1.2*i/50.0)+i*.3);}
+        Result r=analyze(t,x);
+        if(!Double.isFinite(r.bpm)||Math.abs(r.bpm-72)>2)throw new AssertionError("Synthetic pulse: "+r.bpm+" "+r.state);
+        Arrays.fill(x,300000);if(Double.isFinite(analyze(t,x).bpm))throw new AssertionError("Flat signal accepted");
+        t[500]=t[499];if(Double.isFinite(analyze(t,x).bpm))throw new AssertionError("Invalid timestamp accepted");
+        System.out.println("PulseAnalysis synthetic tests PASS (72 bpm, flat, timestamp)");
+        for(String filename:args){
+            ArrayList<Long> tl=new ArrayList<>();ArrayList<Float> xl=new ArrayList<>();
+            try(java.io.BufferedReader in=new java.io.BufferedReader(new java.io.FileReader(filename))){
+                in.readLine();String line;while((line=in.readLine())!=null){String[] s=line.split(",");tl.add(Long.parseLong(s[0]));xl.add(Float.parseFloat(s[5].split(";")[0]));}
+            }
+            long[] tt=new long[tl.size()];float[] xx=new float[xl.size()];for(int i=0;i<tt.length;i++){tt[i]=tl.get(i);xx[i]=xl.get(i);}
+            Result a=analyze(tt,xx);System.out.println(filename+" n="+tt.length+" hz="+a.hz+" bpm="+a.bpm+" corr="+a.correlation+" rmssd="+a.rmssd+" state="+a.state);
+        }
+    }
+}
