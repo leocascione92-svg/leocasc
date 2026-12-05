@@ -1,0 +1,2 @@
+# Galaxy Sensor Pro 0.1.4 PREALFA
+Base 0.1.3: diagnostica offline, sensori Android, permessi, report e sonde FM. Nessuna misurazione clinica o comando radio implementato. Compilazione ufficiale Android sul ramo dedicato. Firma diagnostica temporanea generata sul runner: non compatibile con aggiornamenti firmati con un certificato diverso. Nessuna chiave originale, APK di terzi o dato personale nel repository. minSdk 23, target 29, SDK 34. Test installazione S9 ancora necessario.
