@@ -27,7 +27,9 @@ public final class BioActivity extends Activity implements SensorEventListener {
     private Wave wave;
     private long started,limit,sessionStartWall;
     private boolean running;
-    private BufferedWriter writer;
+    private BufferedWriter writer,features;
+    private PulseAnalysis.PairTrend trend;private long featureLast=Long.MIN_VALUE;
+    private int validWindows,stableWindows;
     private File file,exportFile;
     private String issue="";
     private static final class Channel {
@@ -49,10 +51,10 @@ public final class BioActivity extends Activity implements SensorEventListener {
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
         root.setOrientation(1);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setBackgroundColor(0xff10191e);
         scroll.addView(root);setContentView(scroll);
-        root.addView(label("BIO LAB  /  0.2.0",22,0xff76d7c8));
-        root.addView(label("Polso ottico sperimentale • non dispositivo medico",13,Color.LTGRAY));
+        root.addView(label("BIO LAB  /  0.2.1",22,0xff76d7c8));
+        root.addView(label("Polso, pulsossimetria e morfologia PPG • non dispositivo medico",13,Color.LTGRAY));
         mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
-            new String[]{"Battito nativo Samsung","Rosso PPG","Verde PPG","Blu PPG","Infrarosso PPG","Rosso + IR (test simultaneo)","Tutti e quattro (test simultaneo)","Nativo + rosso (test concorrenza)"}));
+            new String[]{"Battito nativo Samsung","Rosso PPG","Verde PPG","Blu PPG","Infrarosso PPG","Pulsossimetria RED + IR (ricerca)","Tutti e quattro (test simultaneo)","Nativo + rosso (test concorrenza)"}));
         duration=new Spinner(this);duration.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"60 secondi","30 secondi","120 secondi","Fino a STOP"}));
         root.addView(mode);root.addView(duration);
@@ -62,6 +64,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         start=button(root,"AVVIA",new View.OnClickListener(){public void onClick(View v){if(running)stop("Arresto manuale");else begin();}});
         button(root,"STORICO / ESPORTA CSV",new View.OnClickListener(){public void onClick(View v){history();}});
         button(root,"SpO₂ / PRESSIONE — RIFERIMENTI",new View.OnClickListener(){public void onClick(View v){referenceMenu();}});
+        button(root,"ESPORTA INDICI OTTICI / MORFOLOGIA",new View.OnClickListener(){public void onClick(View v){exportFeatures();}});
         button(root,"TORNA AL LABORATORIO",new View.OnClickListener(){public void onClick(View v){finish();}});
         root.addView(label("SpO₂ e pressione: modalità ricerca e confronto con strumenti esterni; non stime cliniche. Il BPM nativo non è validato clinicamente. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
     }
@@ -74,13 +77,15 @@ public final class BioActivity extends Activity implements SensorEventListener {
         if(checkSelfPermission(Manifest.permission.BODY_SENSORS)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.BODY_SENSORS},201);return;
         }
-        channels.clear();issue="";file=null;nativeBpm=Double.NaN;nativeLast=0;nativeValid=0;nativeAccuracy=0;nativeCount=0;nativeSum=0;nativeMin=Double.POSITIVE_INFINITY;nativeMax=Double.NEGATIVE_INFINITY;metrics.setText("— bpm");wave.invalidate();
+        channels.clear();issue="";file=null;trend=null;featureLast=Long.MIN_VALUE;validWindows=0;stableWindows=0;nativeBpm=Double.NaN;nativeLast=0;nativeValid=0;nativeAccuracy=0;nativeCount=0;nativeSum=0;nativeMin=Double.POSITIVE_INFINITY;nativeMax=Double.NEGATIVE_INFINITY;metrics.setText("— bpm");wave.invalidate();
         int m=mode.getSelectedItemPosition();
         int[] wanted=m==0?new int[]{NATIVE}:m<=4?new int[]{TYPES[m-1]}:m==5?new int[]{65572,65571}:m==6?TYPES:new int[]{NATIVE,65572};
         sessionStartWall=System.currentTimeMillis();
         try{file=File.createTempFile("bio_"+sessionStartWall+"_",".csv",dir());
             writer=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file),"UTF-8"),32768);
             writer.write("timestamp_ns,elapsed_ns,sensor_type,accuracy,channel_count,values_semicolon_separated\n");
+            features=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(new File(dir(),file.getName()+".features.tsv")),"UTF-8"));
+            features.write("end_sensor_ns\twall_epoch_ms\tR_latest\tR_median\tspread_pct\tcoherence\tred_acdc_pct\tir_acdc_pct\tbpm_ppg\tvalid_windows\tavailable_windows\tstable\trise_ms_filtered\twidth_half_ms_filtered\tamplitude_filtered\tcycles\tstate\n");
         }catch(IOException e){closeWriter();detail.setText("Archivio non disponibile: "+e);return;}
         for(int t:wanted){try{
             Sensor s=find(t);
@@ -144,11 +149,17 @@ public final class BioActivity extends Activity implements SensorEventListener {
         }
         if(channels.containsKey(65572)&&channels.containsKey(65571)){
             Channel red=channels.get(65572),ir=channels.get(65571);
-            PulseAnalysis.OpticalPair pair=PulseAnalysis.opticalPair(red.times(),red.vals(),ir.times(),ir.vals());
+            trend=PulseAnalysis.pairTrend(red.times(),red.vals(),ir.times(),ir.vals());
+            PulseAnalysis.OpticalPair pair=trend.latest;
             boolean fresh=!running||SystemClock.elapsedRealtimeNanos()-Math.min(red.last,ir.last)<2_000_000_000L;
-            b.append("R ottico RMS/DC (rosso / IR): ").append(fresh&&Double.isFinite(pair.ratio)?fmt(pair.ratio,4):"—").append("\n").append(fresh?pair.state:"Flussi non recenti").append("\n");
+            b.append("R ottico RMS/DC (rosso / IR): ").append(fresh?fmt(pair.ratio,4):"—").append("\n").append(fresh?trend.state:"Flussi non recenti").append("\n");
+            b.append("R mediano: ").append(fresh?fmt(trend.medianR,4):"—").append(" • dispersione ").append(fresh?fmt(trend.spreadPct,1):"—").append("%\nFinestre valide: ").append(trend.accepted).append("/").append(trend.available).append(" (sovrapposte, non indipendenti)\n");
             if(fresh&&Double.isFinite(pair.ratio))b.append("AC/DC rosso ").append(fmt(pair.redACDC,3)).append("% • IR ").append(fmt(pair.irACDC,3)).append("%\nCoerenza ").append(fmt(pair.coherence,2)).append("\n");
-            b.append("SpO₂: non calibrata, nessuna percentuale calcolata.\n");
+            PulseAnalysis.Shape shape=fresh&&trend.stable?PulseAnalysis.shape(pair.irWave,pair.bpm):new PulseAnalysis.Shape();
+            if(shape.cycles>=5)b.append("Forma IR filtrata: salita ").append(fmt(shape.riseMs,0)).append(" ms • larghezza a metà ").append(fmt(shape.widthMs,0)).append(" ms • ").append(shape.cycles).append(" cicli\n");
+            b.append("SpO₂ e pressione: non calibrate. Nessuna conversione clinica.\n");
+            if(running&&fresh&&pair.endNs>0&&pair.endNs!=featureLast){recordFeatures(pair,trend,shape);}
+            b.append("Finestre registrate valide/stabili: ").append(validWindows).append("/").append(stableWindows).append("\n");
         }
         if(channels.size()>1&&!channels.containsKey(NATIVE)){
             double overlap=nonempty==channels.size()?Math.max(0,(overlapLast-overlapFirst)/1e9):0;
@@ -157,9 +168,9 @@ public final class BioActivity extends Activity implements SensorEventListener {
         if(running)b.append("Tempo: ").append((SystemClock.elapsedRealtime()-started)/1000).append(" s\n");
         b.append(issue);detail.setText(b.toString());wave.invalidate();
     }
-    private void closeWriter(){if(writer!=null){try{writer.close();}catch(IOException e){issue+="CSV incompleto\n";}writer=null;}}
+    private void closeWriter(){if(features!=null){try{features.close();}catch(IOException e){issue+="Indici incompleti\n";}features=null;}if(writer!=null){try{writer.close();}catch(IOException e){issue+="CSV incompleto\n";}writer=null;}}
     private void stop(String reason){
-        if(!running)return;running=false;timer.removeCallbacks(tick);manager.unregisterListener(this);closeWriter();issue+=reason+"\n";
+        if(!running)return;render();running=false;timer.removeCallbacks(tick);manager.unregisterListener(this);closeWriter();issue+=reason+"\n";
         render();mode.setEnabled(true);duration.setEnabled(true);start.setText("AVVIA");
         if(file!=null)try(Writer out=new OutputStreamWriter(new FileOutputStream(new File(dir(),file.getName()+".txt")),"UTF-8")){
             out.write(new java.util.Date(sessionStartWall)+"\n"+metrics.getText()+"\n"+detail.getText());
@@ -214,6 +225,25 @@ public final class BioActivity extends Activity implements SensorEventListener {
     }
 
 
+    private void recordFeatures(PulseAnalysis.OpticalPair p,PulseAnalysis.PairTrend t,PulseAnalysis.Shape sh){
+        featureLast=p.endNs;if(features==null)return;
+        if(Double.isFinite(p.ratio))validWindows++;if(t.stable)stableWindows++;
+        try{
+            features.write(p.endNs+"\t"+System.currentTimeMillis()+"\t"+number(p.ratio)+"\t"+number(t.medianR)+"\t"+number(t.spreadPct)+"\t"+number(p.coherence)+"\t"+number(p.redACDC)+"\t"+number(p.irACDC)+"\t"+number(p.bpm)+"\t"+t.accepted+"\t"+t.available+"\t"+t.stable+"\t"+number(sh.riseMs)+"\t"+number(sh.widthMs)+"\t"+number(sh.amplitude)+"\t"+sh.cycles+"\t"+tsv(t.state)+"\n");features.flush();
+        }catch(IOException e){issue+="Errore archivio indici ottici\n";try{features.close();}catch(IOException ignored){}features=null;}
+    }
+    private String number(double n){return Double.isFinite(n)?Double.toString(n):"";}
+    private void exportFeatures(){
+        if(running){Toast.makeText(this,"Termina prima l'acquisizione",1).show();return;}
+        final File[] files=dir().listFiles(new FilenameFilter(){public boolean accept(File d,String n){return n.endsWith(".features.tsv");}});
+        if(files==null||files.length==0){Toast.makeText(this,"Nessun archivio indici",0).show();return;}
+        Arrays.sort(files,new Comparator<File>(){public int compare(File a,File b){return Long.compare(b.lastModified(),a.lastModified());}});
+        String[] names=new String[files.length];for(int i=0;i<files.length;i++)names[i]=files[i].getName();
+        new AlertDialog.Builder(this).setTitle("Indici ottici della sessione").setItems(names,new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){
+            exportFile=files[w];Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/tab-separated-values").addCategory(Intent.CATEGORY_OPENABLE);
+            i.putExtra(Intent.EXTRA_TITLE,exportFile.getName());startActivityForResult(i,202);
+        }}).setNegativeButton("Chiudi",null).show();
+    }
     private File referenceFile(){return new File(dir(),"riferimenti_ricerca.tsv");}
     private void referenceMenu(){
         if(running){Toast.makeText(this,"Termina prima l'acquisizione",1).show();return;}
@@ -303,7 +333,9 @@ public final class BioActivity extends Activity implements SensorEventListener {
             int rows=channels.size()*2-(channels.containsKey(NATIVE)?1:0),i=0;float h=getHeight()/(float)rows;
             for(Map.Entry<Integer,Channel> e:channels.entrySet()){
                 Channel ch=e.getValue();if(e.getKey()==NATIVE){float[] all=ch.vals();int valid=0;for(float v:all)if(v>0)valid++;float[] good=new float[valid];int k=0;for(float v:all)if(v>0)good[k++]=v;drawTrace(c,good,i++*h,h,"BPM nativi (eventi positivi)",color(e.getKey()),false);continue;}drawTrace(c,ch.vals(),i++*h,h,name(e.getKey())+" grezzo",color(e.getKey()),false);
-                drawTrace(c,ch.result==null?new float[0]:ch.result.waveform,i++*h,h,e.getKey()==NATIVE?"BPM nativi (nessun filtro)":"filtrato",color(e.getKey()),true);
+                float[] filtered=ch.result==null?new float[0]:ch.result.waveform;
+                if(trend!=null&&trend.latest!=null){if(e.getKey()==65572&&trend.latest.redWave.length>0)filtered=trend.latest.redWave;if(e.getKey()==65571&&trend.latest.irWave.length>0)filtered=trend.latest.irWave;}
+                drawTrace(c,filtered,i++*h,h,"filtrato",color(e.getKey()),true);
             }
         }
         private void drawTrace(Canvas c,float[] a,float top,float h,String label,int color,boolean filtered){
