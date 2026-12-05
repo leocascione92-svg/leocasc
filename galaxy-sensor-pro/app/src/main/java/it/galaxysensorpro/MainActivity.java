@@ -38,7 +38,7 @@ import java.util.Locale;
 
 /** Diagnostic only. No private API bypass, network access, or medical estimates. */
 public final class MainActivity extends Activity implements SensorEventListener {
-    private static final String VERSION = "0.1.8";
+    private static final String VERSION = "0.1.9";
     private static final String SAMSUNG_PPG = "com.samsung.permission.SSENSOR_HRM_RAW_PPG";
     private static final int REQUEST_BODY = 100;
     private static final int REQUEST_STEPS = 101, EXPORT_CSV = 102;
@@ -75,6 +75,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         root.addView(header);
         root.addView(label("Laboratori · dati reali offline", 13));
         addButton(root,"BIO LAB — POLSO / PPG",new View.OnClickListener(){public void onClick(View v){startActivity(new Intent(MainActivity.this,BioActivity.class));}});
+        addButton(root,"RADIO LAB — FM",new View.OnClickListener(){public void onClick(View v){startActivity(new Intent(MainActivity.this,RadioActivity.class));}});
         inventory = label("", 13);
         root.addView(inventory);
         LinearLayout filters = new LinearLayout(this);
