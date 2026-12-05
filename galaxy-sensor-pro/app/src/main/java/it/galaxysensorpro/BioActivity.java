@@ -62,7 +62,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         start=button(root,"AVVIA",new View.OnClickListener(){public void onClick(View v){if(running)stop("Arresto manuale");else begin();}});
         button(root,"STORICO / ESPORTA CSV",new View.OnClickListener(){public void onClick(View v){history();}});
         button(root,"TORNA AL LABORATORIO",new View.OnClickListener(){public void onClick(View v){finish();}});
-        root.addView(label("SpO₂ e pressione: non disponibili. Il BPM nativo non è validato clinicamente. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
+        root.addView(label("SpO₂ e pressione: non disponibili come misure. Il BPM nativo non è validato clinicamente. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
     }
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int sp,int color){TextView v=new TextView(this);v.setText(t);v.setTextSize(sp);v.setTextColor(color);v.setPadding(0,dp(5),0,dp(5));return v;}
@@ -137,15 +137,17 @@ public final class BioActivity extends Activity implements SensorEventListener {
         }
         if(channels.containsKey(NATIVE)){
             String ppg=selected==null?"—":fmt(selected.bpm,1);
-            metrics.setText((nativeOK?fmt(nativeBpm,1):"—")+" bpm nativi\n"+(channels.size()>1?ppg+" bpm PPG":""));
+            metrics.setText((nativeOK?fmt(nativeBpm,1):"—")+(running?" bpm nativi":" bpm (ultimo valido)")+"\n"+(channels.size()>1?ppg+" bpm PPG":""));
             if(!nativeOK)b.append("Nativo: stabilizzazione / nessuna lettura recente valida.\n");
             if(nativeCount>0)b.append("Sessione nativa: media ").append(fmt(nativeSum/nativeCount,1)).append(" • min ").append(fmt(nativeMin,1)).append(" • max ").append(fmt(nativeMax,1)).append(" bpm\n").append(nativeCount).append(" eventi validi\n");
         }
         if(channels.containsKey(65572)&&channels.containsKey(65571)){
             Channel red=channels.get(65572),ir=channels.get(65571);
-            PulseAnalysis.Result a=red.result,z=ir.result;
-            boolean valid=a!=null&&z!=null&&Double.isFinite(a.bpm)&&Double.isFinite(z.bpm)&&Double.isFinite(a.perfusion)&&Double.isFinite(z.perfusion)&&z.perfusion>0&&Math.abs(a.bpm-z.bpm)<=5&&Math.abs(a.windowStartNs-z.windowStartNs)<=200_000_000L&&Math.abs(a.windowEndNs-z.windowEndNs)<=200_000_000L&&red.last-a.windowEndNs<=4_000_000_000L&&ir.last-z.windowEndNs<=4_000_000_000L;
-            b.append("R ottico RMS/DC (rosso / IR): ").append(valid?fmt(a.perfusion/z.perfusion,4):"— (finestre non coerenti)").append("\nRapporto sperimentale, NON SpO₂.\n");
+            PulseAnalysis.OpticalPair pair=PulseAnalysis.opticalPair(red.times(),red.vals(),ir.times(),ir.vals());
+            boolean fresh=!running||SystemClock.elapsedRealtimeNanos()-Math.min(red.last,ir.last)<2_000_000_000L;
+            b.append("R ottico RMS/DC (rosso / IR): ").append(fresh&&Double.isFinite(pair.ratio)?fmt(pair.ratio,4):"—").append("\n").append(fresh?pair.state:"Flussi non recenti").append("\n");
+            if(fresh&&Double.isFinite(pair.ratio))b.append("AC/DC rosso ").append(fmt(pair.redACDC,3)).append("% • IR ").append(fmt(pair.irACDC,3)).append("%\nCoerenza ").append(fmt(pair.coherence,2)).append("\n");
+            b.append("SpO₂: non calibrata, nessuna percentuale calcolata.\n");
         }
         if(channels.size()>1&&!channels.containsKey(NATIVE)){
             double overlap=nonempty==channels.size()?Math.max(0,(overlapLast-overlapFirst)/1e9):0;
