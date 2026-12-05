@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.galaxysensorpro.bio18" android:versionCode="9" android:versionName="0.1.8">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.galaxysensorpro.lab019" android:versionCode="10" android:versionName="0.1.9">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="29" />
 
 
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-feature android:name="android.hardware.sensor.heartrate" android:required="false" />
-    <application android:label="Galaxy Sensor Pro Bio 18" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+    <application android:label="Galaxy Sensor Pro 019" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+        <activity android:name="it.galaxysensorpro.RadioActivity" android:exported="false" />
         <activity android:name="it.galaxysensorpro.BioActivity" android:exported="false" />
         <activity android:name="it.galaxysensorpro.MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
