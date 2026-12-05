@@ -170,11 +170,14 @@ public final class PulseAnalysis {
     }
 
     public static final class OpticalPair {
-        public double ratio=Double.NaN,redACDC=Double.NaN,irACDC=Double.NaN,coherence=Double.NaN;
+        public double ratio=Double.NaN,redACDC=Double.NaN,irACDC=Double.NaN,coherence=Double.NaN,bpm=Double.NaN;
+        public long endNs;public float[] redWave=new float[0],irWave=new float[0];
         public String state="Dati sincronizzati insufficienti";
     }
     private static float[] interpolate(long[] t,float[] x,long[] grid){
         if(t.length<2||t.length!=x.length||t[0]>grid[0]||t[t.length-1]<grid[grid.length-1])return null;
+        for(int i=1;i<t.length;i++)if(t[i]<=t[i-1])return null;
+        for(int i=0;i<t.length;i++)if(t[i]>=grid[0]&&t[i]<=grid[grid.length-1]&&(x[i]<=0||x[i]>=524287||Float.isNaN(x[i])||Float.isInfinite(x[i])))return null;
         float[] out=new float[grid.length];int j=0;
         for(int i=0;i<grid.length;i++){
             while(j+1<t.length-1&&t[j+1]<grid[i])j++;
@@ -191,7 +194,7 @@ public final class PulseAnalysis {
     public static OpticalPair opticalPair(long[] tr,float[] xr,long[] ti,float[] xi){
         OpticalPair p=new OpticalPair();
         if(tr.length<2||ti.length<2)return p;
-        long end=Math.min(tr[tr.length-1],ti[ti.length-1]);
+        long end=Math.min(tr[tr.length-1],ti[ti.length-1]);p.endNs=end;
         if(Math.abs(tr[tr.length-1]-ti[ti.length-1])>200_000_000L){p.state="Flussi non contemporanei o fermi";return p;}
         long start=end-14_000_000_000L;
         if(Math.max(tr[0],ti[0])>start)return p;
@@ -205,9 +208,69 @@ public final class PulseAnalysis {
         if(!Double.isFinite(p.coherence)||p.coherence<.65){p.state="Forme d'onda RED/IR poco coerenti";return p;}
         p.redACDC=acdc(red,a.waveform);p.irACDC=acdc(ir,b.waveform);
         if(!Double.isFinite(p.redACDC)||!Double.isFinite(p.irACDC)||p.irACDC<=0){p.state="Rapporto non calcolabile";return p;}
-        p.ratio=p.redACDC/p.irACDC;p.state="Rapporto ottico su finestra comune, non SpO2";return p;
+        p.ratio=p.redACDC/p.irACDC;p.bpm=(a.bpm+b.bpm)/2;p.redWave=a.waveform;p.irWave=b.waveform;p.state="Rapporto ottico su finestra comune, non SpO2";return p;
     }
 
+
+    public static final class PairTrend {
+        public OpticalPair latest;
+        public double medianR=Double.NaN,spreadPct=Double.NaN;
+        public int accepted,available;
+        public boolean stable;
+        public String state="Dati insufficienti";
+    }
+    private static int before(long[] a,long end){int lo=0,hi=a.length;while(lo<hi){int m=(lo+hi)/2;if(a[m]<=end)lo=m+1;else hi=m;}return lo;}
+    public static PairTrend pairTrend(long[] tr,float[] xr,long[] ti,float[] xi){
+        PairTrend s=new PairTrend();s.latest=opticalPair(tr,xr,ti,xi);s.state=s.latest.state;
+        if(!Double.isFinite(s.latest.ratio))return s; // Never hide a newly failed window.
+        long end=s.latest.endNs;
+        double[] ratios=new double[4];
+        for(int k=0;k<4;k++){
+            long e=end-k*4_000_000_000L;int nr=before(tr,e),ni=before(ti,e);
+            if(nr<2||ni<2||e-Math.max(tr[0],ti[0])<14_000_000_000L)continue;
+            s.available++;
+            OpticalPair p=k==0?s.latest:opticalPair(Arrays.copyOf(tr,nr),Arrays.copyOf(xr,nr),Arrays.copyOf(ti,ni),Arrays.copyOf(xi,ni));
+            if(!Double.isFinite(p.ratio)||p.coherence<.85)continue;
+            ratios[s.accepted++]=p.ratio;
+        }
+        if(s.accepted==0){s.state="Coerenza insufficiente per confronto";return s;}
+        Arrays.sort(ratios,0,s.accepted);
+        s.medianR=s.accepted%2==1?ratios[s.accepted/2]:(ratios[s.accepted/2]+ratios[s.accepted/2-1])/2;
+        s.spreadPct=100*(ratios[s.accepted-1]-ratios[0])/s.medianR;
+        s.stable=s.accepted>=3&&s.accepted==s.available&&s.spreadPct<=15&&s.latest.coherence>=.85;
+        s.state=s.stable?"Rapporto ottico stabile (criterio sperimentale)":"Rapporto provvisorio; attendi finestre coerenti";
+        return s;
+    }
+    public static final class Shape {
+        public double riseMs=Double.NaN,widthMs=Double.NaN,amplitude=Double.NaN;
+        public int cycles;
+    }
+    // Descriptors of the FILTERED optical waveform, not vascular transit time or pressure.
+    public static Shape shape(float[] x,double bpm){
+        Shape out=new Shape();if(x.length<500||!Double.isFinite(bpm)||bpm<30||bpm>200)return out;
+        int period=(int)Math.round(60*FS/bpm);int minGap=(int)(period*.65);
+        ArrayList<Integer> peaks=new ArrayList<>();
+        for(int i=50;i<x.length-50;i++)if(x[i]>x[i-1]&&x[i]>=x[i+1]){
+            if(peaks.isEmpty()||i-peaks.get(peaks.size()-1)>=minGap)peaks.add(i);
+            else if(x[i]>x[peaks.get(peaks.size()-1)])peaks.set(peaks.size()-1,i);
+        }
+        ArrayList<Double> rise=new ArrayList<>(),width=new ArrayList<>(),amp=new ArrayList<>();
+        for(int i=1;i<peaks.size()-1;i++){
+            int p=peaks.get(i),prev=peaks.get(i-1),next=peaks.get(i+1);
+            if(p-prev<period*.75||p-prev>period*1.25||next-p<period*.75||next-p>period*1.25)continue;
+            int lo=prev,hi=p;for(int k=prev;k<p;k++)if(x[k]<x[lo])lo=k;
+            int right=p;for(int k=p;k<next;k++)if(x[k]<x[right])right=k;
+            double amplitude=x[p]-x[lo];if(amplitude<=2||right<=p)continue;
+            double half=x[lo]+amplitude/2;
+            while(hi>lo&&x[hi]>half)hi--;
+            int end=p;while(end<right&&x[end]>half)end++;
+            if(end==right&&x[end]>half)continue;
+            rise.add((p-lo)*1000.0/FS);width.add((end-hi)*1000.0/FS);amp.add(amplitude);
+        }
+        out.cycles=rise.size();if(out.cycles>=5){out.riseMs=median(rise);out.widthMs=median(width);out.amplitude=median(amp);}
+        return out;
+    }
+    private static double median(ArrayList<Double> values){java.util.Collections.sort(values);int n=values.size();return n%2==1?values.get(n/2):(values.get(n/2-1)+values.get(n/2))/2;}
     public static void main(String[] args) throws Exception {
         int n=1500;long[] t=new long[n];float[] x=new float[n];
         for(int i=0;i<n;i++){t[i]=i*20_000_000L;x[i]=(float)(300000+900*Math.sin(2*Math.PI*1.2*i/50.0)+i*.3);}
@@ -216,10 +279,14 @@ public final class PulseAnalysis {
         float[] ir=new float[n];for(int i=0;i<n;i++)ir[i]=x[i]*.5f+150000;
         OpticalPair pair=opticalPair(t,x,t,ir);
         if(!Double.isFinite(pair.ratio)||Math.abs(pair.ratio-2)>0.08)throw new AssertionError("Optical ratio synthetic "+pair.ratio+" "+pair.state);
+        PairTrend trend=pairTrend(t,x,t,ir);
+        if(!trend.stable||Math.abs(trend.medianR-2)>0.08)throw new AssertionError("Trend "+trend.state+" "+trend.medianR);
+        Shape shape=shape(pair.irWave,pair.bpm);if(shape.cycles<5||!Double.isFinite(shape.riseMs))throw new AssertionError("Shape synthetic");
+        float[] clipped=x.clone();clipped[n-10]=524287;if(Double.isFinite(pairTrend(t,clipped,t,ir).latest.ratio))throw new AssertionError("Clipping accepted");
         Arrays.fill(x,300000);if(Double.isFinite(analyze(t,x).bpm))throw new AssertionError("Flat signal accepted");
         if(Double.isFinite(opticalPair(t,x,t,ir).ratio))throw new AssertionError("Flat optical pair accepted");
         t[500]=t[499];if(Double.isFinite(analyze(t,x).bpm))throw new AssertionError("Invalid timestamp accepted");
-        System.out.println("PulseAnalysis synthetic tests PASS (72 bpm, flat, timestamp, optical pair)");
+        System.out.println("PulseAnalysis synthetic tests PASS (72 bpm, flat, timestamp, optical pair, trend, shape, clipping)");
         for(String filename:args){
             ArrayList<Long> tl=new ArrayList<>();ArrayList<Float> xl=new ArrayList<>();
             try(java.io.BufferedReader in=new java.io.BufferedReader(new java.io.FileReader(filename))){
