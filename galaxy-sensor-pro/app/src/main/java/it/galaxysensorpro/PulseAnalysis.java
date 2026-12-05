@@ -11,9 +11,36 @@ public final class PulseAnalysis {
         public double bpm=Double.NaN, interval=Double.NaN, rmssd=Double.NaN, perfusion=Double.NaN;
         public double correlation=Double.NaN, hz=Double.NaN;
         public int beats;
+        public long windowStartNs,windowEndNs;
         public String state="Dati insufficienti";
     }
     public static Result analyze(long[] ts,float[] raw) {
+        Result best=new Result();
+        int n=Math.min(ts.length,raw.length);
+        if(n<100)return best;
+        long end=ts[n-1];
+        // Evaluate recent 10–16 s windows independently; no stitching across contact changes.
+        // Search latest 24 seconds, prefer recent coherent windows.
+        for(int offset=0;offset<=10;offset+=2){
+            long b=end-offset*1_000_000_000L;
+            int stop=n;while(stop>0&&ts[stop-1]>b)stop--;
+            for(int seconds:new int[]{12,10,16,24}){
+                long a=b-seconds*1_000_000_000L;
+                int start=0;while(start<stop&&ts[start]<a)start++;
+                if(stop-start<100||ts[stop-1]-ts[start]<9_900_000_000L)continue;
+                Result candidate=analyzeWindow(Arrays.copyOfRange(ts,start,stop),Arrays.copyOfRange(raw,start,stop));
+                if(offset==0&&best.waveform.length==0)best=candidate;
+                if(Double.isFinite(candidate.bpm)){
+                    candidate.windowEndNs=ts[stop-1];
+                    candidate.windowStartNs=ts[start];
+                    if(!Double.isFinite(best.bpm)||candidate.correlation-offset*.025>best.correlation-(end-best.windowEndNs)/1e9*.025)best=candidate;
+                }
+            }
+        }
+        if(!Double.isFinite(best.bpm)&&best.waveform.length==0)best=analyzeWindow(ts,raw);
+        return best;
+    }
+    private static Result analyzeWindow(long[] ts,float[] raw) {
         Result r=new Result();
         int n=Math.min(ts.length,raw.length);
         if(n<100)return r;
@@ -25,19 +52,26 @@ public final class PulseAnalysis {
         int start=0;
         while(start<n-1 && ts[n-1]-ts[start]>30_000_000_000L)start++;
         int len=(int)((ts[n-1]-ts[start])/(1e9/FS))+1;
-        if(len<FS*10)return r;
+        if(len<FS*9.9)return r;
         double[] x=new double[len];
         int j=start;long maxgap=0;double dc=0;int clipped=0;
         for(int k=0;k<len;k++){
             long t=ts[start]+k*20_000_000L;
             while(j+1<n-1&&ts[j+1]<t)j++;
             long gap=ts[j+1]-ts[j];maxgap=Math.max(maxgap,gap);
-            if(!Float.isFinite(raw[j])||!Float.isFinite(raw[j+1])){r.state="Campioni non validi";return r;}
+            if(Float.isNaN(raw[j])||Float.isInfinite(raw[j])||Float.isNaN(raw[j+1])||Float.isInfinite(raw[j+1])){r.state="Campioni non validi";return r;}
             double a=(t-ts[j])/(double)gap;
             x[k]=raw[j]+a*(raw[j+1]-raw[j]);dc+=x[k];
             if(x[k]<=0||x[k]>=524287)clipped++;
         }
         dc/=len;
+        r.windowStartNs=ts[start];r.windowEndNs=ts[n-1];
+        double[] sortedRaw=x.clone();Arrays.sort(sortedRaw);
+        double median=sortedRaw[len/2];
+        if(median<100||clipped>0){r.state="Contatto assente o saturazione";return r;}
+        for(int k=1;k<len;k++)if(Math.abs(x[k]-x[k-1])>Math.max(1500,median*.018)){
+            r.state="Contatto instabile (salto ottico)";return r;
+        }
         if(maxgap>200_000_000L||clipped>len*.05){r.state="Interruzioni o saturazione ottica";return r;}
         // Centered moving average subtracts baseline; short average attenuates noise.
         double[] sum=new double[len+1],y=new double[len],z=new double[len];
@@ -52,18 +86,19 @@ public final class PulseAnalysis {
         }
         double rms=Math.sqrt(ss/len);
         if(rms<2||Math.abs(dc)<1){r.state="Segnale piatto";return r;}
-        int lo=15,hi=100,trim=50;
+        int lo=15,hi=100,trim=30;
         double[] ac=new double[hi+1];double best=-1;int lag=0;
         for(int l=lo;l<=hi;l++){
             double ab=0,aa=0,bb=0;
             for(int i=trim;i<len-trim-l;i++){double a=z[i],b=z[i+l];ab+=a*b;aa+=a*a;bb+=b*b;}
             ac[l]=aa>0&&bb>0?ab/Math.sqrt(aa*bb):0;
-            if(ac[l]>best){best=ac[l];lag=l;}
+            if(l>lo&&ac[l-1]>=ac[l]&&(l==lo+1||ac[l-1]>=ac[l-2])&&l-1>lo&&ac[l-1]>best){best=ac[l-1];lag=l-1;}
         }
         // Prefer earliest strong local maximum to avoid a multiple of the pulse period.
-        for(int l=lo+1;l<hi;l++)if(ac[l]>=ac[l-1]&&ac[l]>=ac[l+1]&&ac[l]>=Math.max(.55,best*.86)){lag=l;break;}
+        for(int l=lo+1;l<hi;l++)if(ac[l]>=ac[l-1]&&ac[l]>=ac[l+1]&&ac[l]>=Math.max(.48,best*.86)){lag=l;break;}
+        if(lag==0){r.state="Nessun massimo periodico";return r;}
         r.correlation=ac[lag];
-        if(r.correlation<.55||lag==lo||lag==hi){r.state="Periodicità debole o fuori intervallo";return r;}
+        if(r.correlation<.48||lag==lo||lag==hi){r.state="Periodicità debole o fuori intervallo";return r;}
         double refined=lag;
         double den=ac[lag-1]-2*ac[lag]+ac[lag+1];
         if(Math.abs(den)>1e-8)refined+=Math.max(-.5,Math.min(.5,.5*(ac[lag-1]-ac[lag+1])/den));
@@ -71,7 +106,7 @@ public final class PulseAnalysis {
         ArrayList<Integer> peaks=new ArrayList<>();
         int refractory=Math.max(10,(int)(lag*.55));
         for(int i=trim+1;i<len-trim-1;i++){
-            if(z[i]<.25*rms||z[i]<z[i-1]||z[i]<=z[i+1])continue;
+            if(z[i]<.15*rms||z[i]<z[i-1]||z[i]<=z[i+1])continue;
             if(peaks.isEmpty()||i-peaks.get(peaks.size()-1)>=refractory)peaks.add(i);
             else if(z[i]>z[peaks.get(peaks.size()-1)])peaks.set(peaks.size()-1,i);
         }
@@ -80,7 +115,7 @@ public final class PulseAnalysis {
             int d=peaks.get(i)-peaks.get(i-1);
             if(d>=.75*refined&&d<=1.25*refined)intervals.add(d*1000.0/FS);else bad++;
         }
-        if(intervals.size()<5 || bad>Math.max(1,intervals.size()/4)){r.state="Picchi non coerenti";return r;}
+        if(intervals.size()<4 || bad>Math.max(1,intervals.size()/3)){r.state="Picchi non coerenti";return r;}
         double[] v=new double[intervals.size()];for(int i=0;i<v.length;i++)v[i]=intervals.get(i);
         double[] sorted=v.clone();Arrays.sort(sorted);double med=sorted[sorted.length/2];
         double estimate=60*FS/refined;
