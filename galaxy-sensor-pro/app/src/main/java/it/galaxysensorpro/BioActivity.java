@@ -64,6 +64,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         start=button(root,"AVVIA",new View.OnClickListener(){public void onClick(View v){if(running)stop("Arresto manuale");else begin();}});
         button(root,"STORICO / ESPORTA CSV",new View.OnClickListener(){public void onClick(View v){history();}});
         button(root,"SpO₂ / PRESSIONE — RIFERIMENTI",new View.OnClickListener(){public void onClick(View v){referenceMenu();}});
+        button(root,"CALIBRAZIONE — VERIFICA DATI",new View.OnClickListener(){public void onClick(View v){calibrationReport();}});
         button(root,"ESPORTA INDICI OTTICI / MORFOLOGIA",new View.OnClickListener(){public void onClick(View v){exportFeatures();}});
         button(root,"TORNA AL LABORATORIO",new View.OnClickListener(){public void onClick(View v){finish();}});
         root.addView(label("SpO₂ e pressione: modalità ricerca e confronto con strumenti esterni; non stime cliniche. Il BPM nativo non è validato clinicamente. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
@@ -159,7 +160,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
             if(shape.cycles>=5)b.append("Forma IR filtrata: salita ").append(fmt(shape.riseMs,0)).append(" ms • larghezza a metà ").append(fmt(shape.widthMs,0)).append(" ms • ").append(shape.cycles).append(" cicli\n");
             b.append("SpO₂ e pressione: non calibrate. Nessuna conversione clinica.\n");
             if(running&&fresh&&pair.endNs>0&&pair.endNs!=featureLast){recordFeatures(pair,trend,shape);}
-            b.append("Finestre registrate valide/stabili: ").append(validWindows).append("/").append(stableWindows).append("\n");
+            b.append("Aggiornamenti registrati validi/stabili: ").append(validWindows).append("/").append(stableWindows).append("\n");
         }
         if(channels.size()>1&&!channels.containsKey(NATIVE)){
             double overlap=nonempty==channels.size()?Math.max(0,(overlapLast-overlapFirst)/1e9):0;
@@ -244,6 +245,62 @@ public final class BioActivity extends Activity implements SensorEventListener {
             i.putExtra(Intent.EXTRA_TITLE,exportFile.getName());startActivityForResult(i,202);
         }}).setNegativeButton("Chiudi",null).show();
     }
+    private static final String[] PAIR_HEADER={"session_csv","reference_epoch_ms","reference_type","reference_value_1","reference_value_2","declared_offset_s","window_end_sensor_ns","window_offset_error_s","R_median","coherence","spread_pct","bpm_ppg","rise_ms_filtered","width_half_ms_filtered","amplitude_filtered","cycles","notes"};
+    private File pairFile(){return new File(dir(),"coppie_calibrazione_ricerca.tsv");}
+    private String[] matchFeatures(File session,String delay)throws IOException{
+        if(delay.isEmpty())return null;
+        File featureFile=new File(dir(),session.getName()+".features.tsv");
+        if(!featureFile.isFile())return null;
+        long lastRaw=0;
+        try(BufferedReader raw=new BufferedReader(new FileReader(session))){
+            raw.readLine();String line;while((line=raw.readLine())!=null){int sep=line.indexOf(',');if(sep>0)try{lastRaw=Math.max(lastRaw,Long.parseLong(line.substring(0,sep)));}catch(NumberFormatException ignored){}}
+        }
+        if(lastRaw<=0)return null;
+        long target=lastRaw+(long)(Double.parseDouble(delay)*1e9);
+        String[] best=null;long gap=Long.MAX_VALUE;
+        try(BufferedReader in=new BufferedReader(new FileReader(featureFile))){
+            in.readLine();String line;
+            while((line=in.readLine())!=null){
+                String[] x=line.split("\t",-1);
+                if(x.length<17||!"true".equals(x[11])||x[3].isEmpty())continue;
+                long g=Math.abs(Long.parseLong(x[0])-target);
+                if(g<gap){gap=g;best=x;}
+            }
+        }
+        if(best==null||gap>5_000_000_000L)return null;
+        String[] result=Arrays.copyOf(best,18);result[17]=Double.toString(gap/1e9);return result;
+    }
+    private boolean appendPair(File session,String type,String a,String b,String delay,String notes)throws IOException{
+        if(a.isEmpty()||delay.isEmpty()||notes.trim().isEmpty())return false;
+        String[] x=matchFeatures(session,delay);if(x==null)return false;
+        if("BP".equals(type)&&(x[12].isEmpty()||x[13].isEmpty()||x[14].isEmpty()))return false;
+        File outFile=pairFile();boolean header=!outFile.exists()||outFile.length()==0;
+        try(Writer out=new OutputStreamWriter(new FileOutputStream(outFile,true),"UTF-8")){
+            if(header)out.write(android.text.TextUtils.join("\t",PAIR_HEADER)+"\n");
+            // Timing is only approximate (manually declared offset). No clinical validation.
+            out.write(android.text.TextUtils.join("\t",new String[]{session.getName(),""+System.currentTimeMillis(),type,a,b,delay,x[0],x[17]==null?"":x[17],x[3],x[5],x[4],x[8],x[12],x[13],x[14],x[15],tsv(notes)})+"\n");
+        }
+        return true;
+    }
+    private void calibrationReport(){
+        if(running){Toast.makeText(this,"Termina prima l'acquisizione",1).show();return;}
+        final File f=pairFile();Set<String> oxygen=new HashSet<>(),pressure=new HashSet<>();double lo=Double.POSITIVE_INFINITY,hi=Double.NEGATIVE_INFINITY,rl=Double.POSITIVE_INFINITY,rh=Double.NEGATIVE_INFINITY;
+        if(f.isFile())try(BufferedReader in=new BufferedReader(new FileReader(f))){
+            in.readLine();String line;while((line=in.readLine())!=null){
+                String[] x=line.split("\t",-1);if(x.length<17)continue;
+                if("SpO2".equals(x[2])){oxygen.add(x[0]);double s=Double.parseDouble(x[3]),r=Double.parseDouble(x[8]);lo=Math.min(lo,s);hi=Math.max(hi,s);rl=Math.min(rl,r);rh=Math.max(rh,r);}
+                else if("BP".equals(x[2]))pressure.add(x[0]);
+            }
+        }catch(IOException|RuntimeException e){Toast.makeText(this,"Registro non leggibile",1).show();return;}
+        String report="Sessioni distinte SpO₂ con riferimento e finestra stabile: "+oxygen.size()+"\nSessioni distinte pressione con morfologia: "+pressure.size();
+        if(!oxygen.isEmpty())report+="\nIntervallo riferimenti esterni: "+fmt(lo,1)+"–"+fmt(hi,1)+"%\nIntervallo R: "+fmt(rl,4)+"–"+fmt(rh,4);
+        report+="\n\nRiferimenti con modello/condizioni annotati e offset entro 5 s dalla fine di una finestra stabile. Le finestre sovrapposte non sono campioni indipendenti. Nessuna curva clinica disponibile. Non indurre ipossia o variazioni di pressione. Per una misura sanitaria usa dispositivi validati.";
+        AlertDialog.Builder d=new AlertDialog.Builder(this).setTitle("Calibrazione: stato del dataset").setMessage(report).setNegativeButton("Chiudi",null);
+        if(f.isFile())d.setPositiveButton("Esporta coppie TSV",new DialogInterface.OnClickListener(){public void onClick(DialogInterface dialog,int w){
+            exportFile=f;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/tab-separated-values").addCategory(Intent.CATEGORY_OPENABLE);
+            i.putExtra(Intent.EXTRA_TITLE,f.getName());startActivityForResult(i,202);
+        }});d.show();
+    }
     private File referenceFile(){return new File(dir(),"riferimenti_ricerca.tsv");}
     private void referenceMenu(){
         if(running){Toast.makeText(this,"Termina prima l'acquisizione",1).show();return;}
@@ -286,7 +343,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
             Toast.makeText(this,"Seleziona una sessione ottica PPG, non solo il battito nativo",1).show();return;
         }
         ScrollView scroll=new ScrollView(this);LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(dp(16),dp(8),dp(16),dp(8));scroll.addView(l);
-        l.addView(label("Valori di strumenti esterni, NON stime S9. Campi vuoti ammessi; pressione: entrambi i valori. Il ritardo è rispetto alla fine del CSV; lascia vuoto se ignoto.",13,Color.LTGRAY));
+        l.addView(label("Valori di strumenti esterni, NON stime S9. Campi vuoti ammessi; pressione: entrambi i valori. Il ritardo è rispetto alla fine del CSV; lascia vuoto se ignoto. Per una coppia di ricerca serve modello/condizioni annotati e una finestra stabile entro 5 s dal riferimento.",13,Color.LTGRAY));
         final EditText spo=refField(l,"SpO₂ esterna (%)",true,false);
         final EditText sys=refField(l,"Sistolica esterna (mmHg)",false,false);
         final EditText dia=refField(l,"Diastolica esterna (mmHg)",false,false);
@@ -308,7 +365,9 @@ public final class BioActivity extends Activity implements SensorEventListener {
                         if(header)out.write("session_csv\tinserimento_epoch_ms\tfile_ultima_modifica_epoch_ms\tspo2_riferimento_percento\tsistolica_riferimento_mmhg\tdiastolica_riferimento_mmhg\tspo2_offset_secondi_dichiarato\tpressione_offset_secondi_dichiarato\tnote\triepilogo_ottico_non_validato\n");
                         out.write(tsv(selected.getName())+"\t"+System.currentTimeMillis()+"\t"+selected.lastModified()+"\t"+a+"\t"+b+"\t"+c+"\t"+o+"\t"+p+"\t"+tsv(note.getText().toString())+"\t"+tsv(summary)+"\n");
                     }
-                    dialog.dismiss();Toast.makeText(BioActivity.this,"Riferimento salvato localmente, associato al CSV. Nessun modello clinico addestrato.",1).show();
+                    boolean oxygen=false,pressure=false;
+                    try{oxygen=appendPair(selected,"SpO2",a,"",o,note.getText().toString());pressure=appendPair(selected,"BP",b,c,p,note.getText().toString());}catch(IOException|RuntimeException ex){Toast.makeText(BioActivity.this,"Riferimento salvato; coppia strutturata non salvata: "+ex.getMessage(),1).show();dialog.dismiss();return;}
+                    dialog.dismiss();Toast.makeText(BioActivity.this,"Riferimento salvato. Coppie ricerca: SpO₂ "+(oxygen?"sì":"no")+", BP "+(pressure?"sì":"no")+". Nessun modello clinico.",1).show();
                 }catch(IOException|RuntimeException ex){Toast.makeText(BioActivity.this,"Non salvato: "+ex.getMessage(),1).show();}
             }});
         }});
