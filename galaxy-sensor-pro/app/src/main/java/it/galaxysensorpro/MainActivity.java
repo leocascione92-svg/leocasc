@@ -59,14 +59,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
         status.setPadding(dp(8), dp(8), dp(8), dp(8));
         status.setBackgroundColor(Color.rgb(30, 45, 54));
         root.addView(status);
-        addButton(root, "AGGIORNA ELENCO / PERMESSI", v -> refreshAndRequest());
-        addButton(root, "STOP", v -> stop("Acquisizione arrestata."));
-        addButton(root, "CONDIVIDI REPORT", v -> share());
+        addButton(root, "AGGIORNA ELENCO / PERMESSI", new View.OnClickListener() { @Override public void onClick(View v) { refreshAndRequest(); } });
+        addButton(root, "STOP", new View.OnClickListener() { @Override public void onClick(View v) { stop("Acquisizione arrestata."); } });
+        addButton(root, "CONDIVIDI REPORT", new View.OnClickListener() { @Override public void onClick(View v) { share(); } });
         ListView list = new ListView(this);
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<String>());
         list.setAdapter(adapter);
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            if (position >= 0 && position < sensors.size()) select(sensors.get(position));
+        list.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position >= 0 && position < sensors.size()) select(sensors.get(position));
+            }
         });
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
         refresh();
