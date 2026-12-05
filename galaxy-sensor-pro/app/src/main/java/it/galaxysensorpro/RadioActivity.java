@@ -1,0 +1,118 @@
+package it.galaxysensorpro;
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import android.graphics.Color;
+import android.view.*;
+import android.widget.*;
+import java.lang.reflect.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** Experimental FM frontend; never disables framework access checks. */
+public final class RadioActivity extends Activity {
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private Object service;
+    private Method on,off,isOn,tune,current;
+    private boolean owned=false;
+    private volatile boolean closing=false;
+    private EditText frequency;
+    private TextView status,log;
+    private LinearLayout favorites;
+    private final StringBuilder trace=new StringBuilder();
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private TextView label(String t,int size){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(Color.WHITE);v.setPadding(0,dp(6),0,dp(6));return v;}
+    private void button(LinearLayout root,String text,View.OnClickListener cb){Button b=new Button(this);b.setText(text);b.setOnClickListener(cb);root.addView(b);}
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(16),dp(10),dp(16),dp(16));scroll.addView(root);setContentView(scroll);
+        TextView title=label("RADIO LAB / FM",24);title.setTextColor(0xff76d7c8);root.addView(title);
+        root.addView(label("Ricevitore hardware sperimentale • nessun Internet. Collega cuffie cablate come antenna. Chiudi altre app radio.",14));
+        status=label("Interfaccia da verificare",16);root.addView(status);
+        frequency=new EditText(this);frequency.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        frequency.setText("100.0");frequency.setTextSize(34);frequency.setSingleLine(true);root.addView(frequency);
+        root.addView(label("MHz • banda 87,5–108,0 • passo 0,1 MHz",13));
+        LinearLayout row=new LinearLayout(this);
+        Button minus=new Button(this);minus.setText("−");minus.setOnClickListener(new View.OnClickListener(){public void onClick(View v){step(-100);}});row.addView(minus,new LinearLayout.LayoutParams(0,-2,1));
+        Button plus=new Button(this);plus.setText("+");plus.setOnClickListener(new View.OnClickListener(){public void onClick(View v){step(100);}});row.addView(plus,new LinearLayout.LayoutParams(0,-2,1));root.addView(row);
+        button(root,"ACCENDI (TEST)",new View.OnClickListener(){public void onClick(View v){submit("Accensione",new Action(){public void run()throws Exception{
+            resolve();if(isOn==null||on==null||off==null)throw new IllegalStateException("Metodi di accensione/stato/spegnimento non tutti esposti");
+            if(state()){if(!owned)throw new IllegalStateException("Ricevitore già acceso da altra app; chiuderla");return;}
+            owned=true;Object r=on.invoke(service);append("on(): "+String.valueOf(r));
+            if(!state()){owned=false;throw new IllegalStateException("Accensione non confermata da isOn()");}
+            append("Ricevitore acceso secondo isOn(); audio da verificare.");
+        }});}});
+        button(root,"SINTONIZZA (TEST)",new View.OnClickListener(){public void onClick(View v){final int khz=readKhz();if(khz<0)return;submit("Sintonia",new Action(){public void run()throws Exception{
+            resolve();if(!owned||!state())throw new IllegalStateException("Accendi prima il ricevitore in questa app");
+            if(tune==null)throw new NoSuchMethodException("tune(long) non esposto");
+            Object r=tune.invoke(service,(long)khz);append("tune("+khz+" kHz, convenzione da verificare): "+String.valueOf(r));
+            if(current!=null)append("getCurrentChannel(): "+String.valueOf(current.invoke(service)));
+            append("Conferma sintonia ascoltando; valore richiesto non equivale a ricezione.");
+        }});}});
+        button(root,"SPEGNI",new View.OnClickListener(){public void onClick(View v){submit("Spegnimento",new Action(){public void run()throws Exception{powerDown();}});}});
+        button(root,"SALVA FREQUENZA",new View.OnClickListener(){public void onClick(View v){
+            int khz=readKhz();if(khz<0)return;
+            Set<String> s=new TreeSet<>(getPreferences(0).getStringSet("presets",Collections.<String>emptySet()));s.add(""+khz);
+            getPreferences(0).edit().putStringSet("presets",s).apply();refreshFavorites();
+        }});
+        favorites=new LinearLayout(this);favorites.setOrientation(1);root.addView(favorites);refreshFavorites();
+        button(root,"DIAGNOSTICA METODI / STATO",new View.OnClickListener(){public void onClick(View v){submit("Diagnostica",new Action(){public void run()throws Exception{resolve();describe();}});}});
+        button(root,"APRI RADIO ORIGINALE / NEXTRADIO",new View.OnClickListener(){public void onClick(View v){
+            for(String pkg:new String[]{"com.sec.android.app.fm","com.nextradioapp.nextradio"}){
+                Intent i=getPackageManager().getLaunchIntentForPackage(pkg);if(i!=null){startActivity(i);return;}}
+            Toast.makeText(RadioActivity.this,"Nessuna app radio riconosciuta installata",1).show();
+        }});
+        button(root,"CONDIVIDI LOG",new View.OnClickListener(){public void onClick(View v){
+            startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,log.getText().toString()),"Log FM"));
+        }});
+        log=label("Nessuna operazione",13);log.setTextIsSelectable(true);root.addView(log);
+        submit("Inventario FM",new Action(){public void run()throws Exception{resolve();describe();}});
+    }
+    private int readKhz(){try{double mhz=Double.parseDouble(frequency.getText().toString().trim().replace(',','.'));if(Double.isNaN(mhz)||mhz<87.5||mhz>108)throw new IllegalArgumentException();return (int)Math.round(mhz*1000);}catch(Exception e){Toast.makeText(this,"Inserisci 87,5–108 MHz",0).show();return -1;}}
+    private void step(int d){int k=readKhz();if(k>0)frequency.setText(String.format(Locale.US,"%.1f",Math.max(87500,Math.min(108000,k+d))/1000.0));}
+    private void refreshFavorites(){
+        favorites.removeAllViews();favorites.addView(label("Preferiti locali (tocca per selezionare)",14));
+        for(String s:new TreeSet<>(getPreferences(0).getStringSet("presets",Collections.<String>emptySet()))){
+            final String mhz=String.format(Locale.US,"%.3f",Integer.parseInt(s)/1000.0);
+            Button b=new Button(this);b.setText(mhz+" MHz");b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){frequency.setText(mhz);}});favorites.addView(b);
+        }
+    }
+    private interface Action{void run()throws Exception;}
+    private void submit(final String title,final Action a){
+        if(closing)return;
+        worker.execute(new Runnable(){public void run(){if(closing)return;try{append(title);a.run();}
+            catch(Exception|LinkageError e){Throwable cause=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;append(cause.getClass().getName()+": "+String.valueOf(cause.getMessage()));}
+            finally{updateStatus();}}});
+    }
+    private void append(String s){
+        trace.append(s).append('\n');if(trace.length()>16000)trace.delete(0,trace.length()-16000);
+        final String text=trace.toString();runOnUiThread(new Runnable(){public void run(){if(log!=null)log.setText(text);}});
+    }
+    private Method method(String name,Class<?>...args){try{return service.getClass().getMethod(name,args);}catch(Exception|LinkageError e){return null;}}
+    private void resolve(){
+        if(service!=null)return;
+        service=getSystemService("FMPlayer");
+        if(service==null)throw new IllegalStateException("FMPlayer non esposto");
+        on=method("on");off=method("off");isOn=method("isOn");tune=method("tune",long.class);current=method("getCurrentChannel");
+        if(isOn!=null&&isOn.getReturnType()!=boolean.class&&isOn.getReturnType()!=Boolean.class)isOn=null;
+    }
+    private boolean state()throws Exception{if(isOn==null)throw new IllegalStateException("Stato FM non esposto");return Boolean.TRUE.equals(isOn.invoke(service));}
+    private void describe(){
+        append(service.getClass().getName());TreeSet<String> names=new TreeSet<>();
+        for(Method m:service.getClass().getMethods()){
+            String n=m.getName().toLowerCase(Locale.ROOT);
+            if(n.contains("tune")||n.contains("scan")||n.contains("seek")||n.contains("rds")||n.contains("channel")||n.contains("speaker")||n.contains("antenna")||n.contains("radio")||n.equals("on")||n.equals("off")||n.equals("ison"))names.add(m.toGenericString());
+        }
+        for(String s:names)append(s);
+        append("Metodi richiesti: on="+(on!=null)+" off="+(off!=null)+" isOn="+(isOn!=null)+" tune(long)="+(tune!=null));
+    }
+    private void updateStatus(){String s="Stato non confermato";try{if(service!=null&&isOn!=null)s=state()?"Ricevitore acceso (audio non verificato)":"Ricevitore spento";}catch(Exception|LinkageError e){s="Stato non accessibile";}final String x=s;runOnUiThread(new Runnable(){public void run(){if(status!=null)status.setText(x);}});}
+    private void powerDown()throws Exception{
+        if(!owned){append("Nessuna accensione di questa app da spegnere");return;}
+        if(off==null)throw new IllegalStateException("off() non esposto");
+        Object r=off.invoke(service);append("off(): "+String.valueOf(r));
+        if(!state())owned=false;else append("Spegnimento non confermato");
+    }
+    @Override protected void onPause(){super.onPause();if(!worker.isShutdown())worker.execute(new Runnable(){public void run(){try{powerDown();}catch(Exception|LinkageError e){append("Stop FM: "+e);}updateStatus();}});}
+    @Override protected void onDestroy(){closing=true;worker.shutdown();super.onDestroy();}
+}
