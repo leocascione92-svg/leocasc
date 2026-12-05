@@ -1,0 +1,195 @@
+package it.galaxysensorpro;
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.hardware.*;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
+import java.io.*;
+
+/** Foreground optical acquisitions. Channels are not assumed synchronized. */
+public final class BioActivity extends Activity implements SensorEventListener {
+    private static final int[] TYPES={65572,65573,65574,65571};
+    private static final String[] NAMES={"Rosso","Verde","Blu","Infrarosso"};
+    private static final int[] COLORS={0xfff16c73,0xff75d49a,0xff72b7ff,0xffc7a0ff};
+    private final Map<Integer,Channel> channels=new LinkedHashMap<>();
+    private final Handler timer=new Handler();
+    private SensorManager manager;
+    private Spinner mode,duration;
+    private TextView metrics,detail;
+    private Button start;
+    private Wave wave;
+    private long started,limit,sessionStartWall;
+    private boolean running;
+    private BufferedWriter writer;
+    private File file,exportFile;
+    private String issue="";
+    private static final class Channel {
+        final long[] t=new long[3200];final float[] x=new float[3200];
+        int head,n;long count,first,last;PulseAnalysis.Result result;
+        void push(long ts,float v){if(count>0&&ts<=last)return;if(count==0)first=ts;last=ts;
+            t[head]=ts;x[head]=v;head=(head+1)%t.length;if(n<t.length)n++;count++;}
+        long[] times(){long[] a=new long[n];for(int i=0;i<n;i++)a[i]=t[(head-n+t.length+i)%t.length];return a;}
+        float[] vals(){float[] a=new float[n];for(int i=0;i<n;i++)a[i]=x[(head-n+x.length+i)%x.length];return a;}
+    }
+    private final Runnable tick=new Runnable(){public void run(){
+        if(!running)return;render();
+        if(limit>0&&SystemClock.elapsedRealtime()-started>=limit){stop("Durata completata");return;}
+        timer.postDelayed(this,1000);
+    }};
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);manager=(SensorManager)getSystemService(SENSOR_SERVICE);
+        if(b!=null&&b.getString("export")!=null)exportFile=new File(dir(),new File(b.getString("export")).getName());
+        ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
+        root.setOrientation(1);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setBackgroundColor(0xff10191e);
+        scroll.addView(root);setContentView(scroll);
+        root.addView(label("BIO LAB  /  0.1.7",22,0xff76d7c8));
+        root.addView(label("Polso ottico sperimentale • non dispositivo medico",13,Color.LTGRAY));
+        mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"Rosso","Verde","Blu","Infrarosso","Rosso + IR (test simultaneo)","Tutti e quattro (test simultaneo)"}));
+        duration=new Spinner(this);duration.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"30 secondi","60 secondi","120 secondi","Fino a STOP"}));
+        root.addView(mode);root.addView(duration);
+        metrics=label("— bpm",32,0xfff16c73);root.addView(metrics);
+        detail=label("Appoggia il dito sul sensore posteriore, senza premere troppo.",14,Color.WHITE);root.addView(detail);
+        wave=new Wave(this);root.addView(wave,new LinearLayout.LayoutParams(-1,dp(180)));
+        start=button(root,"AVVIA",new View.OnClickListener(){public void onClick(View v){if(running)stop("Arresto manuale");else begin();}});
+        button(root,"STORICO / ESPORTA CSV",new View.OnClickListener(){public void onClick(View v){history();}});
+        button(root,"TORNA AL LABORATORIO",new View.OnClickListener(){public void onClick(View v){finish();}});
+        root.addView(label("SpO₂ e pressione: non disponibili. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
+    }
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private TextView label(String t,int sp,int color){TextView v=new TextView(this);v.setText(t);v.setTextSize(sp);v.setTextColor(color);v.setPadding(0,dp(5),0,dp(5));return v;}
+    private Button button(LinearLayout l,String t,View.OnClickListener cb){Button b=new Button(this);b.setText(t);b.setOnClickListener(cb);l.addView(b);return b;}
+    private File dir(){File d=new File(getFilesDir(),"bio");d.mkdirs();return d;}
+    private Sensor find(int type){for(Sensor s:manager.getSensorList(Sensor.TYPE_ALL))if(s.getType()==type)return s;return null;}
+    private void begin(){
+        if(checkSelfPermission(Manifest.permission.BODY_SENSORS)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.BODY_SENSORS},201);return;
+        }
+        channels.clear();issue="";file=null;metrics.setText("— bpm");wave.invalidate();
+        int m=mode.getSelectedItemPosition();
+        int[] wanted=m<4?new int[]{TYPES[m]}:m==4?new int[]{65572,65571}:TYPES;
+        sessionStartWall=System.currentTimeMillis();
+        try{file=File.createTempFile("bio_"+sessionStartWall+"_",".csv",dir());
+            writer=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file),"UTF-8"),32768);
+            writer.write("timestamp_ns,elapsed_ns,sensor_type,accuracy,channel_count,values_semicolon_separated\n");
+        }catch(IOException e){closeWriter();detail.setText("Archivio non disponibile: "+e);return;}
+        for(int t:wanted){try{
+            Sensor s=find(t);
+            if(s==null||!manager.registerListener(this,s,10000)){issue+=name(t)+": rifiutato/non esposto\n";continue;}
+            channels.put(t,new Channel());
+        }catch(RuntimeException e){issue+=name(t)+": "+e.getClass().getSimpleName()+"\n";}}
+        if(channels.isEmpty()){closeWriter();if(file!=null)file.delete();detail.setText(issue);return;}
+        running=true;started=SystemClock.elapsedRealtime();int d=duration.getSelectedItemPosition();
+        limit=d==0?30000:d==1?60000:d==2?120000:0;
+        mode.setEnabled(false);duration.setEnabled(false);start.setText("STOP");
+        detail.setText("Acquisizione reale • attendi almeno 10 s\n"+issue);timer.postDelayed(tick,1000);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){
+        super.onRequestPermissionsResult(code,p,r);if(code==201){if(r.length>0&&r[0]==PackageManager.PERMISSION_GRANTED)begin();else detail.setText("Permesso sensori corporei non concesso.");}
+    }
+    @Override public void onSensorChanged(SensorEvent e){
+        if(!running||e.values.length==0)return;
+        Channel c=channels.get(e.sensor.getType());if(c==null)return;
+        if(!Float.isFinite(e.values[0])||c.count>0&&e.timestamp<=c.last)return;
+        c.push(e.timestamp,e.values[0]);
+        if(writer!=null)try{
+            StringBuilder b=new StringBuilder();b.append(e.timestamp).append(',').append(e.timestamp-c.first).append(',').append(e.sensor.getType()).append(',').append(e.accuracy).append(',').append(e.values.length).append(',');
+            for(int i=0;i<e.values.length;i++){if(i>0)b.append(';');b.append(e.values[i]);}
+            b.append('\n');writer.write(b.toString());if(c.count%100==0)writer.flush();
+        }catch(IOException ex){issue+="Errore scrittura CSV\n";stop("Registrazione interrotta");}
+    }
+    @Override public void onAccuracyChanged(Sensor s,int a){}
+    private String name(int type){for(int i=0;i<TYPES.length;i++)if(TYPES[i]==type)return NAMES[i];return ""+type;}
+    private int color(int type){for(int i=0;i<TYPES.length;i++)if(TYPES[i]==type)return COLORS[i];return Color.WHITE;}
+    private String fmt(double x,int d){return Double.isFinite(x)?String.format(Locale.ITALY,"%."+d+"f",x):"—";}
+    private void render(){
+        StringBuilder b=new StringBuilder();
+        double best=-1;PulseAnalysis.Result selected=null;int selectedType=0;
+        long overlapFirst=Long.MIN_VALUE,overlapLast=Long.MAX_VALUE;int nonempty=0;boolean waiting=false;
+        for(Map.Entry<Integer,Channel> e:channels.entrySet()){
+            Channel c=e.getValue();c.result=PulseAnalysis.analyze(c.times(),c.vals());
+            PulseAnalysis.Result r=c.result;
+            boolean live=!running||c.count>0&&SystemClock.elapsedRealtimeNanos()-c.last<2_000_000_000L;
+            b.append(name(e.getKey())).append(": ").append(c.count).append(" camp. • ").append(fmt(r.hz,1)).append(" Hz");
+            b.append("\n").append(live?r.state:"Nessun campione recente").append(" • ").append(live?fmt(r.bpm,1):"—").append(" bpm\n");
+            if(c.count>0){overlapFirst=Math.max(overlapFirst,c.first);overlapLast=Math.min(overlapLast,c.last);nonempty++;}
+            if(running&&!live)waiting=true;
+            if(live&&Double.isFinite(r.bpm)&&r.correlation>best){best=r.correlation;selected=r;selectedType=e.getKey();}
+        }
+        if(selected==null){metrics.setText("— bpm");b.append("Nessuna stima affidabile con i criteri sperimentali.\n");}
+        else{
+            metrics.setText(fmt(selected.bpm,0)+" bpm");
+            b.append("Canale: ").append(name(selectedType)).append(" • periodicità ").append(fmt(selected.correlation,2))
+                .append("\nPeriodo medio stimato: ").append(fmt(selected.interval,0)).append(" ms\nPRV RMSSD: ").append(fmt(selected.rmssd,1)).append(" ms")
+                .append("\nRMS/DC: ").append(fmt(selected.perfusion,3)).append(" %\n");
+        }
+        if(channels.size()>1){
+            double overlap=nonempty==channels.size()?Math.max(0,(overlapLast-overlapFirst)/1e9):0;
+            b.append("Intervallo comune fra flussi: ").append(fmt(overlap,1)).append(" s").append(waiting?" • flusso assente/fermo":"").append("\nNon dimostra sincronizzazione dei LED.\n");
+        }
+        if(running)b.append("Tempo: ").append((SystemClock.elapsedRealtime()-started)/1000).append(" s\n");
+        b.append(issue);detail.setText(b.toString());wave.invalidate();
+    }
+    private void closeWriter(){if(writer!=null){try{writer.close();}catch(IOException e){issue+="CSV incompleto\n";}writer=null;}}
+    private void stop(String reason){
+        if(!running)return;running=false;timer.removeCallbacks(tick);manager.unregisterListener(this);closeWriter();issue+=reason+"\n";
+        render();mode.setEnabled(true);duration.setEnabled(true);start.setText("AVVIA");
+        if(file!=null)try(Writer out=new OutputStreamWriter(new FileOutputStream(new File(dir(),file.getName()+".txt")),"UTF-8")){
+            out.write(new java.util.Date(sessionStartWall)+"\n"+metrics.getText()+"\n"+detail.getText());
+        }catch(IOException e){detail.append("\nRiepilogo non salvato");}
+    }
+    @Override protected void onPause(){stop("Acquisizione terminata in background");super.onPause();}
+    private void history(){
+        stop("Acquisizione conclusa per archivio");
+        final File[] files=dir().listFiles(new FilenameFilter(){public boolean accept(File d,String n){return n.endsWith(".csv");}});
+        if(files==null||files.length==0){Toast.makeText(this,"Nessuna sessione",0).show();return;}
+        Arrays.sort(files,new Comparator<File>(){public int compare(File a,File b){return Long.compare(b.lastModified(),a.lastModified());}});
+        String[] names=new String[files.length];for(int i=0;i<files.length;i++)names[i]=new java.util.Date(files[i].lastModified())+" • "+files[i].length()+" byte";
+        new AlertDialog.Builder(this).setTitle("Sessioni locali").setItems(names,new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){
+            final File selected=files[w];String summary="Nessun riepilogo";
+            try(BufferedReader r=new BufferedReader(new FileReader(new File(dir(),selected.getName()+".txt")))){
+                StringBuilder b=new StringBuilder();String line;while((line=r.readLine())!=null)b.append(line).append('\n');summary=b.toString();
+            }catch(IOException e){}
+            new AlertDialog.Builder(BioActivity.this).setTitle("Sessione ottica").setMessage(summary).setPositiveButton("Esporta CSV",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){
+                exportFile=selected;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/csv").addCategory(Intent.CATEGORY_OPENABLE);
+                i.putExtra(Intent.EXTRA_TITLE,selected.getName());startActivityForResult(i,202);
+            }}).setNegativeButton("Chiudi",null).show();
+        }}).setNegativeButton("Chiudi",null).show();
+    }
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);if(exportFile!=null)b.putString("export",exportFile.getName());}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=202||result!=RESULT_OK||data==null||data.getData()==null||exportFile==null)return;
+        try(InputStream in=new FileInputStream(exportFile);OutputStream out=getContentResolver().openOutputStream(data.getData())){
+            if(out==null)throw new IOException("Destinazione non disponibile");byte[] buf=new byte[32768];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);
+            Toast.makeText(this,"CSV esportato",1).show();
+        }catch(IOException|RuntimeException e){Toast.makeText(this,"Errore esportazione: "+e,1).show();}
+        finally{exportFile=null;}
+    }
+    private final class Wave extends View {
+        final Paint p=new Paint(3);Wave(Context c){super(c);}
+        @Override protected void onDraw(Canvas c){
+            c.drawColor(0xff152229);p.setTextSize(dp(11));p.setColor(Color.LTGRAY);p.setStyle(Paint.Style.FILL);
+            if(channels.isEmpty()){c.drawText("PPG grezzo / filtrato • nessun dato",dp(6),dp(16),p);return;}
+            int rows=channels.size()*2,i=0;float h=getHeight()/(float)rows;
+            for(Map.Entry<Integer,Channel> e:channels.entrySet()){
+                Channel ch=e.getValue();drawTrace(c,ch.vals(),i++*h,h,name(e.getKey())+" grezzo",color(e.getKey()),false);
+                drawTrace(c,ch.result==null?new float[0]:ch.result.waveform,i++*h,h,"filtrato",color(e.getKey()),true);
+            }
+        }
+        private void drawTrace(Canvas c,float[] a,float top,float h,String label,int color,boolean filtered){
+            int count=Math.min(a.length,filtered?400:800),s=a.length-count;float lo=Float.MAX_VALUE,hi=-Float.MAX_VALUE;
+            for(int i=s;i<a.length;i++){lo=Math.min(lo,a[i]);hi=Math.max(hi,a[i]);}
+            p.setColor(color);p.setTextSize(dp(10));p.setStyle(Paint.Style.FILL);c.drawText(label+(count>0?" "+fmt(lo,0)+"…"+fmt(hi,0):" —"),dp(4),top+dp(11),p);
+            if(count<2)return;float y0=top+dp(12),height=Math.max(1,h-dp(14));
+            Path path=new Path();for(int j=0;j<count;j++){float x=(getWidth()-2f)*j/(count-1),y=hi>lo?y0+height*(hi-a[s+j])/(hi-lo):y0+height/2;if(j==0)path.moveTo(x,y);else path.lineTo(x,y);}
+            p.setStrokeWidth(1.6f);p.setStyle(Paint.Style.STROKE);c.drawPath(path,p);p.setStyle(Paint.Style.FILL);
+        }
+    }
+}
