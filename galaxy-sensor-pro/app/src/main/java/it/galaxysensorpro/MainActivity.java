@@ -26,7 +26,7 @@ import java.util.Locale;
 
 /** Diagnostic only. No private API bypass, network access, or medical estimates. */
 public final class MainActivity extends Activity implements SensorEventListener {
-    private static final String VERSION = "0.1.4";
+    private static final String VERSION = "0.1.5 TEST";
     private static final String SAMSUNG_PPG = "com.samsung.permission.SSENSOR_HRM_RAW_PPG";
     private static final int REQUEST_BODY = 100;
     private static final int REQUEST_US = 20000;
@@ -59,7 +59,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         status.setPadding(dp(8), dp(8), dp(8), dp(8));
         status.setBackgroundColor(Color.rgb(30, 45, 54));
         root.addView(status);
-        addButton(root, "AGGIORNA ELENCO / PERMESSI", new View.OnClickListener() { @Override public void onClick(View v) { refreshAndRequest(); } });
+        addButton(root, "AGGIORNA ELENCO", new View.OnClickListener() { @Override public void onClick(View v) { refreshAndRequest(); } });
         addButton(root, "STOP", new View.OnClickListener() { @Override public void onClick(View v) { stop("Acquisizione arrestata."); } });
         addButton(root, "CONDIVIDI REPORT", new View.OnClickListener() { @Override public void onClick(View v) { share(); } });
         ListView list = new ListView(this);
@@ -92,9 +92,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void refreshAndRequest() {
         stop("Elenco aggiornato; seleziona un sensore.");
         refresh();
-        if (checkSelfPermission(Manifest.permission.BODY_SENSORS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.BODY_SENSORS}, REQUEST_BODY);
-        }
+        // Test edition: no runtime permissions requested.
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
@@ -120,8 +118,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         lastReading = "Nessun campione da " + s.getName();
         if (manager == null) { status.setText(outcome = "SensorManager non disponibile."); return; }
         if (s.getType() == Sensor.TYPE_HEART_RATE && checkSelfPermission(Manifest.permission.BODY_SENSORS) != PackageManager.PERMISSION_GRANTED) {
-            status.setText(outcome = "Concedi il permesso BODY_SENSORS, quindi seleziona di nuovo il sensore.");
-            requestPermissions(new String[]{Manifest.permission.BODY_SENSORS}, REQUEST_BODY); return;
+            status.setText(outcome = "HRM non attivabile in questa edizione di prova senza permessi.");
+            return;
         }
         try {
             if (s.getReportingMode() == Sensor.REPORTING_MODE_ONE_SHOT) {
