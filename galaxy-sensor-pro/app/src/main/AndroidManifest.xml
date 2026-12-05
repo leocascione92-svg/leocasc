@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.galaxysensorpro.installtest" android:versionCode="6" android:versionName="0.1.5">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="it.galaxysensorpro.lab" android:versionCode="7" android:versionName="0.1.6">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="29" />
 
 
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-feature android:name="android.hardware.sensor.heartrate" android:required="false" />
-    <application android:label="Galaxy Sensor Pro TEST" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+    <application android:label="Galaxy Sensor Pro Lab" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
         <activity android:name="it.galaxysensorpro.MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
