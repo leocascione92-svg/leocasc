@@ -150,7 +150,7 @@ public final class PulseAnalysis {
     }
     private static int strongest(double[] p){int k=0;for(int i=1;i<p.length;i++)if(p[i]>p[k])k=i;return k;}
     private static Result spectralFallback(Result r){
-        if(Double.isFinite(r.bpm)||r.waveform.length<600)return r;
+        if(Double.isFinite(r.bpm)||r.waveform.length<600||"Segnale piatto".equals(r.state))return r;
         float[] z=r.waveform;int begin=25,end=z.length-25,mid=(begin+end)/2;
         double[] p=spectrum(z,begin,end);int k=strongest(p);
         if(k<2||k>=p.length-2)return r;
@@ -168,14 +168,58 @@ public final class PulseAnalysis {
         // No peak-derived RMSSD or ratio-of-ratios from this fallback.
         r.rmssd=Double.NaN;r.perfusion=Double.NaN;return r;
     }
+
+    public static final class OpticalPair {
+        public double ratio=Double.NaN,redACDC=Double.NaN,irACDC=Double.NaN,coherence=Double.NaN;
+        public String state="Dati sincronizzati insufficienti";
+    }
+    private static float[] interpolate(long[] t,float[] x,long[] grid){
+        if(t.length<2||t.length!=x.length||t[0]>grid[0]||t[t.length-1]<grid[grid.length-1])return null;
+        float[] out=new float[grid.length];int j=0;
+        for(int i=0;i<grid.length;i++){
+            while(j+1<t.length-1&&t[j+1]<grid[i])j++;
+            long gap=t[j+1]-t[j];
+            if(gap<=0||gap>200_000_000L||Float.isNaN(x[j])||Float.isNaN(x[j+1])||Float.isInfinite(x[j])||Float.isInfinite(x[j+1]))return null;
+            out[i]=(float)(x[j]+(x[j+1]-x[j])*(grid[i]-t[j])/(double)gap);
+        }
+        return out;
+    }
+    private static double acdc(float[] raw,float[] wave){
+        double dc=0,s=0;for(float x:raw)dc+=x;for(float x:wave)s+=x*x;
+        return dc>0&&wave.length>0?100*Math.sqrt(s/wave.length)/(dc/raw.length):Double.NaN;
+    }
+    public static OpticalPair opticalPair(long[] tr,float[] xr,long[] ti,float[] xi){
+        OpticalPair p=new OpticalPair();
+        if(tr.length<2||ti.length<2)return p;
+        long end=Math.min(tr[tr.length-1],ti[ti.length-1]);
+        if(Math.abs(tr[tr.length-1]-ti[ti.length-1])>200_000_000L){p.state="Flussi non contemporanei o fermi";return p;}
+        long start=end-14_000_000_000L;
+        if(Math.max(tr[0],ti[0])>start)return p;
+        long[] grid=new long[701];for(int i=0;i<grid.length;i++)grid[i]=start+i*20_000_000L;
+        float[] red=interpolate(tr,xr,grid),ir=interpolate(ti,xi,grid);
+        if(red==null||ir==null){p.state="Timestamp o continuità non coerenti";return p;}
+        Result a=spectralFallback(analyzeWindow(grid,red)),b=spectralFallback(analyzeWindow(grid,ir));
+        if(!Double.isFinite(a.bpm)||!Double.isFinite(b.bpm)||Math.abs(a.bpm-b.bpm)>5||a.waveform.length!=b.waveform.length){p.state="Periodicità RED/IR non concordante";return p;}
+        double ab=0,aa=0,bb=0;for(int i=50;i<a.waveform.length-50;i++){double x=a.waveform[i],y=b.waveform[i];ab+=x*y;aa+=x*x;bb+=y*y;}
+        p.coherence=aa>0&&bb>0?ab/Math.sqrt(aa*bb):Double.NaN;
+        if(!Double.isFinite(p.coherence)||p.coherence<.65){p.state="Forme d'onda RED/IR poco coerenti";return p;}
+        p.redACDC=acdc(red,a.waveform);p.irACDC=acdc(ir,b.waveform);
+        if(!Double.isFinite(p.redACDC)||!Double.isFinite(p.irACDC)||p.irACDC<=0){p.state="Rapporto non calcolabile";return p;}
+        p.ratio=p.redACDC/p.irACDC;p.state="Rapporto ottico su finestra comune, non SpO2";return p;
+    }
+
     public static void main(String[] args) throws Exception {
         int n=1500;long[] t=new long[n];float[] x=new float[n];
         for(int i=0;i<n;i++){t[i]=i*20_000_000L;x[i]=(float)(300000+900*Math.sin(2*Math.PI*1.2*i/50.0)+i*.3);}
         Result r=analyze(t,x);
         if(!Double.isFinite(r.bpm)||Math.abs(r.bpm-72)>2)throw new AssertionError("Synthetic pulse: "+r.bpm+" "+r.state);
+        float[] ir=new float[n];for(int i=0;i<n;i++)ir[i]=x[i]*.5f+150000;
+        OpticalPair pair=opticalPair(t,x,t,ir);
+        if(!Double.isFinite(pair.ratio)||Math.abs(pair.ratio-2)>0.08)throw new AssertionError("Optical ratio synthetic "+pair.ratio+" "+pair.state);
         Arrays.fill(x,300000);if(Double.isFinite(analyze(t,x).bpm))throw new AssertionError("Flat signal accepted");
+        if(Double.isFinite(opticalPair(t,x,t,ir).ratio))throw new AssertionError("Flat optical pair accepted");
         t[500]=t[499];if(Double.isFinite(analyze(t,x).bpm))throw new AssertionError("Invalid timestamp accepted");
-        System.out.println("PulseAnalysis synthetic tests PASS (72 bpm, flat, timestamp)");
+        System.out.println("PulseAnalysis synthetic tests PASS (72 bpm, flat, timestamp, optical pair)");
         for(String filename:args){
             ArrayList<Long> tl=new ArrayList<>();ArrayList<Float> xl=new ArrayList<>();
             try(java.io.BufferedReader in=new java.io.BufferedReader(new java.io.FileReader(filename))){
