@@ -49,7 +49,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
         root.setOrientation(1);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setBackgroundColor(0xff10191e);
         scroll.addView(root);setContentView(scroll);
-        root.addView(label("BIO LAB  /  0.1.9",22,0xff76d7c8));
+        root.addView(label("BIO LAB  /  0.2.0",22,0xff76d7c8));
         root.addView(label("Polso ottico sperimentale • non dispositivo medico",13,Color.LTGRAY));
         mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"Battito nativo Samsung","Rosso PPG","Verde PPG","Blu PPG","Infrarosso PPG","Rosso + IR (test simultaneo)","Tutti e quattro (test simultaneo)","Nativo + rosso (test concorrenza)"}));
@@ -61,8 +61,9 @@ public final class BioActivity extends Activity implements SensorEventListener {
         wave=new Wave(this);root.addView(wave,new LinearLayout.LayoutParams(-1,dp(180)));
         start=button(root,"AVVIA",new View.OnClickListener(){public void onClick(View v){if(running)stop("Arresto manuale");else begin();}});
         button(root,"STORICO / ESPORTA CSV",new View.OnClickListener(){public void onClick(View v){history();}});
+        button(root,"SpO₂ / PRESSIONE — RIFERIMENTI",new View.OnClickListener(){public void onClick(View v){referenceMenu();}});
         button(root,"TORNA AL LABORATORIO",new View.OnClickListener(){public void onClick(View v){finish();}});
-        root.addView(label("SpO₂ e pressione: non disponibili come misure. Il BPM nativo non è validato clinicamente. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
+        root.addView(label("SpO₂ e pressione: modalità ricerca e confronto con strumenti esterni; non stime cliniche. Il BPM nativo non è validato clinicamente. PRV ottica indicativa, non HRV ECG. Perfusione: rapporto RMS/DC relativo al segnale, non indice clinico.",12,Color.LTGRAY));
     }
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView label(String t,int sp,int color){TextView v=new TextView(this);v.setText(t);v.setTextSize(sp);v.setTextColor(color);v.setPadding(0,dp(5),0,dp(5));return v;}
@@ -212,13 +213,85 @@ public final class BioActivity extends Activity implements SensorEventListener {
         new AlertDialog.Builder(this).setTitle("Grafico registrazione (primo canale)").setView(l).setPositiveButton("Chiudi",null).show();
     }
 
+
+    private File referenceFile(){return new File(dir(),"riferimenti_ricerca.tsv");}
+    private void referenceMenu(){
+        if(running){Toast.makeText(this,"Termina prima l'acquisizione",1).show();return;}
+        new AlertDialog.Builder(this).setTitle("SpO₂ / pressione — laboratorio")
+            .setMessage("Acquisisci RED + IR per la saturazione, RED o IR per la forma d'onda del polso. Abbina letture realmente ottenute da un pulsossimetro e/o misuratore da braccio validato. Il registro conserva l'associazione con il CSV grezzo. Non abbassare deliberatamente la saturazione e non modificare farmaci per produrre dati. Non viene stimata alcuna percentuale SpO₂ o pressione dal telefono.")
+            .setPositiveButton("Abbina riferimenti",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){pickReferenceSession();}})
+            .setNeutralButton("Esporta registro",new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){
+                File f=referenceFile();if(!f.isFile()){Toast.makeText(BioActivity.this,"Registro ancora vuoto",0).show();return;}
+                exportFile=f;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/tab-separated-values").addCategory(Intent.CATEGORY_OPENABLE);
+                i.putExtra(Intent.EXTRA_TITLE,f.getName());startActivityForResult(i,202);
+            }}).setNegativeButton("Chiudi",null).show();
+    }
+    private void pickReferenceSession(){
+        final File[] files=dir().listFiles(new FilenameFilter(){public boolean accept(File d,String n){return n.startsWith("bio_")&&n.endsWith(".csv")&&new File(d,n+".txt").isFile();}});
+        if(files==null||files.length==0){Toast.makeText(this,"Nessuna sessione completa. Esegui prima una misura ottica.",1).show();return;}
+        Arrays.sort(files,new Comparator<File>(){public int compare(File a,File b){return Long.compare(b.lastModified(),a.lastModified());}});
+        String[] names=new String[files.length];
+        for(int i=0;i<files.length;i++)names[i]=new Date(files[i].lastModified())+"\n"+files[i].getName();
+        new AlertDialog.Builder(this).setTitle("Seleziona il CSV della sessione").setItems(names,new DialogInterface.OnClickListener(){public void onClick(DialogInterface d,int w){referenceDialog(files[w]);}}).setNegativeButton("Annulla",null).show();
+    }
+    private EditText refField(LinearLayout l,String hint,boolean decimal,boolean signed){
+        EditText e=new EditText(this);e.setHint(hint);e.setSingleLine(true);e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|(decimal?android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL:0)|(signed?android.text.InputType.TYPE_NUMBER_FLAG_SIGNED:0));l.addView(e);return e;
+    }
+    private String optionalNumber(EditText e,double min,double max){
+        String s=e.getText().toString().trim().replace(',','.');
+        if(s.isEmpty())return "";
+        double v=Double.parseDouble(s);
+        if(Double.isNaN(v)||Double.isInfinite(v)||v<min||v>max)throw new IllegalArgumentException("Valore fuori formato/intervallo di registrazione");
+        return Double.toString(v);
+    }
+    private String tsv(String s){return s.replace('\t',' ').replace('\r',' ').replace('\n',' ');}
+    private String readSummary(File selected)throws IOException{
+        StringBuilder b=new StringBuilder();try(BufferedReader r=new BufferedReader(new FileReader(new File(dir(),selected.getName()+".txt")))){
+            String line;while((line=r.readLine())!=null)b.append(line).append('\n');
+        }return b.toString();
+    }
+    private void referenceDialog(final File selected){
+        final String summary;try{summary=readSummary(selected);}catch(IOException e){Toast.makeText(this,"Riepilogo non leggibile",1).show();return;}
+        if(!summary.contains("Rosso:")&&!summary.contains("Infrarosso:")&&!summary.contains("Verde:")&&!summary.contains("Blu:")){
+            Toast.makeText(this,"Seleziona una sessione ottica PPG, non solo il battito nativo",1).show();return;
+        }
+        ScrollView scroll=new ScrollView(this);LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(dp(16),dp(8),dp(16),dp(8));scroll.addView(l);
+        l.addView(label("Valori di strumenti esterni, NON stime S9. Campi vuoti ammessi; pressione: entrambi i valori. Il ritardo è rispetto alla fine del CSV; lascia vuoto se ignoto.",13,Color.LTGRAY));
+        final EditText spo=refField(l,"SpO₂ esterna (%)",true,false);
+        final EditText sys=refField(l,"Sistolica esterna (mmHg)",false,false);
+        final EditText dia=refField(l,"Diastolica esterna (mmHg)",false,false);
+        final EditText oDelay=refField(l,"SpO₂: ritardo in secondi (+/−)",false,true);
+        final EditText pDelay=refField(l,"Pressione: ritardo in secondi (+/−)",false,true);
+        final EditText note=new EditText(this);note.setHint("Modello strumenti / condizioni / note");l.addView(note);
+        l.addView(label("Sessione "+selected.getName()+"\n"+summary,12,Color.LTGRAY));
+        final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Riferimenti di ricerca").setView(scroll).setPositiveButton("Salva",null).setNegativeButton("Annulla",null).create();
+        dialog.setOnShowListener(new DialogInterface.OnShowListener(){public void onShow(DialogInterface d){
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener(){public void onClick(View v){
+                try{
+                    String a=optionalNumber(spo,0,100),b=optionalNumber(sys,1,400),c=optionalNumber(dia,1,300);
+                    String o=optionalNumber(oDelay,-3600,3600),p=optionalNumber(pDelay,-3600,3600);
+                    if(a.isEmpty()&&b.isEmpty()&&c.isEmpty())throw new IllegalArgumentException("Inserisci almeno un riferimento realmente misurato");
+                    if(b.isEmpty()!=c.isEmpty())throw new IllegalArgumentException("Inserisci entrambi i valori pressori");
+                    if(!b.isEmpty()&&Double.parseDouble(b)<=Double.parseDouble(c))throw new IllegalArgumentException("Verifica l'ordine sistolica/diastolica");
+                    File ref=referenceFile();boolean header=!ref.exists()||ref.length()==0;
+                    try(Writer out=new OutputStreamWriter(new FileOutputStream(ref,true),"UTF-8")){
+                        if(header)out.write("session_csv\tinserimento_epoch_ms\tfile_ultima_modifica_epoch_ms\tspo2_riferimento_percento\tsistolica_riferimento_mmhg\tdiastolica_riferimento_mmhg\tspo2_offset_secondi_dichiarato\tpressione_offset_secondi_dichiarato\tnote\triepilogo_ottico_non_validato\n");
+                        out.write(tsv(selected.getName())+"\t"+System.currentTimeMillis()+"\t"+selected.lastModified()+"\t"+a+"\t"+b+"\t"+c+"\t"+o+"\t"+p+"\t"+tsv(note.getText().toString())+"\t"+tsv(summary)+"\n");
+                    }
+                    dialog.dismiss();Toast.makeText(BioActivity.this,"Riferimento salvato localmente, associato al CSV. Nessun modello clinico addestrato.",1).show();
+                }catch(IOException|RuntimeException ex){Toast.makeText(BioActivity.this,"Non salvato: "+ex.getMessage(),1).show();}
+            }});
+        }});
+        dialog.show();
+    }
+
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);if(exportFile!=null)b.putString("export",exportFile.getName());}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request!=202||result!=RESULT_OK||data==null||data.getData()==null||exportFile==null)return;
         try(InputStream in=new FileInputStream(exportFile);OutputStream out=getContentResolver().openOutputStream(data.getData())){
             if(out==null)throw new IOException("Destinazione non disponibile");byte[] buf=new byte[32768];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);
-            Toast.makeText(this,"CSV esportato",1).show();
+            Toast.makeText(this,"File esportato",1).show();
         }catch(IOException|RuntimeException e){Toast.makeText(this,"Errore esportazione: "+e,1).show();}
         finally{exportFile=null;}
     }
