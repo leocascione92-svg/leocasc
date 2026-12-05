@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Galaxy Sensor Pro</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#76D7C8</item>
+        <item name="android:windowBackground">#10191E</item>
+        <item name="android:statusBarColor">#10191E</item>
+        <item name="android:navigationBarColor">#10191E</item>
+    </style>
+</resources>
