@@ -13,7 +13,7 @@ import java.util.concurrent.*;
 public final class RadioActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private Object service;
-    private Method on,off,isOn,tune,current;
+    private Method on,off,isOn,tune,current,seekUp,seekDown,speaker,rds;
     private boolean owned=false;
     private volatile boolean closing=false;
     private EditText frequency;
@@ -38,9 +38,9 @@ public final class RadioActivity extends Activity {
         button(root,"ACCENDI (TEST)",new View.OnClickListener(){public void onClick(View v){submit("Accensione",new Action(){public void run()throws Exception{
             resolve();if(isOn==null||on==null||off==null)throw new IllegalStateException("Metodi di accensione/stato/spegnimento non tutti esposti");
             if(state()){if(!owned)throw new IllegalStateException("Ricevitore già acceso da altra app; chiuderla");return;}
-            owned=true;Object r=on.invoke(service);append("on(): "+String.valueOf(r));
-            if(!state()){owned=false;throw new IllegalStateException("Accensione non confermata da isOn()");}
-            append("Ricevitore acceso secondo isOn(); audio da verificare.");
+            owned=true;Object r=on.invoke(service);append("enableRadio(): "+String.valueOf(r));
+            if(!state()){owned=false;throw new IllegalStateException("Accensione non confermata da isRadioEnabled()");}
+            append("Ricevitore acceso secondo isRadioEnabled(); audio da verificare.");
         }});}});
         button(root,"SINTONIZZA (TEST)",new View.OnClickListener(){public void onClick(View v){final int khz=readKhz();if(khz<0)return;submit("Sintonia",new Action(){public void run()throws Exception{
             resolve();if(!owned||!state())throw new IllegalStateException("Accendi prima il ricevitore in questa app");
@@ -48,6 +48,14 @@ public final class RadioActivity extends Activity {
             Object r=tune.invoke(service,(long)khz);append("tune("+khz+" kHz, convenzione da verificare): "+String.valueOf(r));
             if(current!=null)append("getCurrentChannel(): "+String.valueOf(current.invoke(service)));
             append("Conferma sintonia ascoltando; valore richiesto non equivale a ricezione.");
+        }});}});
+        button(root,"CERCA STAZIONE SUCCESSIVA",new View.OnClickListener(){public void onClick(View v){seek(true);}});
+        button(root,"CERCA STAZIONE PRECEDENTE",new View.OnClickListener(){public void onClick(View v){seek(false);}});
+        button(root,"ALTOPARLANTE",new View.OnClickListener(){public void onClick(View v){route(true);}});
+        button(root,"CUFFIE",new View.OnClickListener(){public void onClick(View v){route(false);}});
+        button(root,"ABILITA RDS (TEST)",new View.OnClickListener(){public void onClick(View v){submit("RDS",new Action(){public void run()throws Exception{
+            requireOwned();if(rds==null)throw new NoSuchMethodException("RDS non esposto");
+            rds.invoke(service,true);append("Richiesta abilitazione RDS inviata; decodifica testi non ancora implementata.");
         }});}});
         button(root,"SPEGNI",new View.OnClickListener(){public void onClick(View v){submit("Spegnimento",new Action(){public void run()throws Exception{powerDown();}});}});
         button(root,"SALVA FREQUENZA",new View.OnClickListener(){public void onClick(View v){
@@ -77,6 +85,18 @@ public final class RadioActivity extends Activity {
             Button b=new Button(this);b.setText(mhz+" MHz");b.setOnClickListener(new View.OnClickListener(){public void onClick(View v){frequency.setText(mhz);}});favorites.addView(b);
         }
     }
+    private void requireOwned()throws Exception{resolve();if(!owned||!state())throw new IllegalStateException("Accendi prima la radio in questa app");}
+    private void seek(final boolean up){submit(up?"Ricerca avanti":"Ricerca indietro",new Action(){public void run()throws Exception{
+        requireOwned();Method m=up?seekUp:seekDown;if(m==null)throw new NoSuchMethodException("Ricerca non esposta");
+        Object r=m.invoke(service);append("seek: "+String.valueOf(r));
+        if(current!=null){Object result=current.invoke(service);append("getCurrentChannel(): "+String.valueOf(result));if(result instanceof Number){
+            final long k=((Number)result).longValue();if(k>=87500&&k<=108000)runOnUiThread(new Runnable(){public void run(){frequency.setText(String.format(Locale.US,"%.3f",k/1000.0));}});
+        }}
+    }});}
+    private void route(final boolean external){submit(external?"Altoparlante":"Cuffie",new Action(){public void run()throws Exception{
+        requireOwned();if(speaker==null)throw new NoSuchMethodException("Routing non esposto");
+        append("setSpeakerEnabled("+external+"): "+String.valueOf(speaker.invoke(service,external)));
+    }});}
     private interface Action{void run()throws Exception;}
     private void submit(final String title,final Action a){
         if(closing)return;
@@ -93,7 +113,8 @@ public final class RadioActivity extends Activity {
         if(service!=null)return;
         service=getSystemService("FMPlayer");
         if(service==null)throw new IllegalStateException("FMPlayer non esposto");
-        on=method("on");off=method("off");isOn=method("isOn");tune=method("tune",long.class);current=method("getCurrentChannel");
+        on=method("enableRadio");off=method("disableRadio");isOn=method("isRadioEnabled");tune=method("tune",long.class);current=method("getCurrentChannel");
+        seekUp=method("seekUp");seekDown=method("seekDown");speaker=method("setSpeakerEnabled",boolean.class);rds=method("setRadioDataSystemEnabled",boolean.class);
         if(isOn!=null&&isOn.getReturnType()!=boolean.class&&isOn.getReturnType()!=Boolean.class)isOn=null;
     }
     private boolean state()throws Exception{if(isOn==null)throw new IllegalStateException("Stato FM non esposto");return Boolean.TRUE.equals(isOn.invoke(service));}
@@ -104,13 +125,13 @@ public final class RadioActivity extends Activity {
             if(n.contains("tune")||n.contains("scan")||n.contains("seek")||n.contains("rds")||n.contains("channel")||n.contains("speaker")||n.contains("antenna")||n.contains("radio")||n.equals("on")||n.equals("off")||n.equals("ison"))names.add(m.toGenericString());
         }
         for(String s:names)append(s);
-        append("Metodi richiesti: on="+(on!=null)+" off="+(off!=null)+" isOn="+(isOn!=null)+" tune(long)="+(tune!=null));
+        append("Metodi richiesti: enableRadio="+(on!=null)+" disableRadio="+(off!=null)+" isRadioEnabled="+(isOn!=null)+" tune(long)="+(tune!=null));
     }
     private void updateStatus(){String s="Stato non confermato";try{if(service!=null&&isOn!=null)s=state()?"Ricevitore acceso (audio non verificato)":"Ricevitore spento";}catch(Exception|LinkageError e){s="Stato non accessibile";}final String x=s;runOnUiThread(new Runnable(){public void run(){if(status!=null)status.setText(x);}});}
     private void powerDown()throws Exception{
         if(!owned){append("Nessuna accensione di questa app da spegnere");return;}
-        if(off==null)throw new IllegalStateException("off() non esposto");
-        Object r=off.invoke(service);append("off(): "+String.valueOf(r));
+        if(off==null)throw new IllegalStateException("disableRadio() non esposto");
+        Object r=off.invoke(service);append("disableRadio(): "+String.valueOf(r));
         if(!state())owned=false;else append("Spegnimento non confermato");
     }
     @Override protected void onPause(){super.onPause();if(!worker.isShutdown())worker.execute(new Runnable(){public void run(){try{powerDown();}catch(Exception|LinkageError e){append("Stop FM: "+e);}updateStatus();}});}
