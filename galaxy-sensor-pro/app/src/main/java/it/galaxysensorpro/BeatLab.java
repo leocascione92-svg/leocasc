@@ -18,7 +18,7 @@ public final class BeatLab {
         if(t[0]>start||t[t.length-1]<end)return null;
         for(int i=0;i<t.length;i++){
             if(i>0&&t[i]<=t[i-1])return null;
-            if(t[i]>=start-DT&&t[i]<=end+DT&&(!Float.isFinite(x[i])||x[i]<=0||x[i]>=524287))return null;
+            if(t[i]>=start-DT&&t[i]<=end+DT&&((Float.isNaN(x[i])||Float.isInfinite(x[i]))||x[i]<=0||x[i]>=524287))return null;
         }
         double[] a=new double[N];int j=0;
         for(int k=0;k<N;k++){
@@ -47,7 +47,7 @@ public final class BeatLab {
     private static double[] shape(double[] y,int a,int b){
         double[] z=new double[BINS];
         for(int k=0;k<BINS;k++){double t=a+(b-a)*k/(double)(BINS-1);int i=(int)t;z[k]=i>=b?y[b]:y[i]+(y[i+1]-y[i])*(t-i);}
-        double lo=Arrays.stream(z).min().getAsDouble(),hi=Arrays.stream(z).max().getAsDouble();
+        double lo=Double.POSITIVE_INFINITY,hi=Double.NEGATIVE_INFINITY;for(double v:z){lo=Math.min(lo,v);hi=Math.max(hi,v);}
         if(hi-lo<2)return null;for(int i=0;i<z.length;i++)z[i]=(z[i]-lo)/(hi-lo);return z;
     }
     private static double modulation(double[] raw,double[] wave,int a,int b){
