@@ -28,7 +28,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
     private long started,limit,sessionStartWall;
     private boolean running;
     private BufferedWriter writer,features;
-    private PulseAnalysis.PairTrend trend;private long featureLast=Long.MIN_VALUE;
+    private PulseAnalysis.PairTrend trend;private BeatLab.Result beats=new BeatLab.Result();private long featureLast=Long.MIN_VALUE;
     private int validWindows,stableWindows;
     private File file,exportFile;
     private String issue="";
@@ -51,7 +51,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         ScrollView scroll=new ScrollView(this);LinearLayout root=new LinearLayout(this);
         root.setOrientation(1);root.setPadding(dp(16),dp(10),dp(16),dp(12));root.setBackgroundColor(0xff10191e);
         scroll.addView(root);setContentView(scroll);
-        root.addView(label("BIO LAB  /  0.2.1",22,0xff76d7c8));
+        root.addView(label("BIO LAB  /  0.2.2",22,0xff76d7c8));
         root.addView(label("Polso, pulsossimetria e morfologia PPG • non dispositivo medico",13,Color.LTGRAY));
         mode=new Spinner(this);mode.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
             new String[]{"Battito nativo Samsung","Rosso PPG","Verde PPG","Blu PPG","Infrarosso PPG","Pulsossimetria RED + IR (ricerca)","Tutti e quattro (test simultaneo)","Nativo + rosso (test concorrenza)"}));
@@ -78,7 +78,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         if(checkSelfPermission(Manifest.permission.BODY_SENSORS)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.BODY_SENSORS},201);return;
         }
-        channels.clear();issue="";file=null;trend=null;featureLast=Long.MIN_VALUE;validWindows=0;stableWindows=0;nativeBpm=Double.NaN;nativeLast=0;nativeValid=0;nativeAccuracy=0;nativeCount=0;nativeSum=0;nativeMin=Double.POSITIVE_INFINITY;nativeMax=Double.NEGATIVE_INFINITY;metrics.setText("— bpm");wave.invalidate();
+        channels.clear();issue="";file=null;trend=null;beats=new BeatLab.Result();featureLast=Long.MIN_VALUE;validWindows=0;stableWindows=0;nativeBpm=Double.NaN;nativeLast=0;nativeValid=0;nativeAccuracy=0;nativeCount=0;nativeSum=0;nativeMin=Double.POSITIVE_INFINITY;nativeMax=Double.NEGATIVE_INFINITY;metrics.setText("— bpm");wave.invalidate();
         int m=mode.getSelectedItemPosition();
         int[] wanted=m==0?new int[]{NATIVE}:m<=4?new int[]{TYPES[m-1]}:m==5?new int[]{65572,65571}:m==6?TYPES:new int[]{NATIVE,65572};
         sessionStartWall=System.currentTimeMillis();
@@ -86,7 +86,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
             writer=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file),"UTF-8"),32768);
             writer.write("timestamp_ns,elapsed_ns,sensor_type,accuracy,channel_count,values_semicolon_separated\n");
             features=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(new File(dir(),file.getName()+".features.tsv")),"UTF-8"));
-            features.write("end_sensor_ns\twall_epoch_ms\tR_latest\tR_median\tspread_pct\tcoherence\tred_acdc_pct\tir_acdc_pct\tbpm_ppg\tvalid_windows\tavailable_windows\tstable\trise_ms_filtered\twidth_half_ms_filtered\tamplitude_filtered\tcycles\tstate\n");
+            features.write("end_sensor_ns\twall_epoch_ms\tR_latest\tR_median\tspread_pct\tcoherence\tred_acdc_pct\tir_acdc_pct\tbpm_ppg\tvalid_windows\tavailable_windows\tstable\trise_ms_filtered\twidth_half_ms_filtered\tamplitude_filtered\tcycles\tstate\tbeat_R_v022\tbeat_mad_pct\tbeat_template_corr\tbeat_bpm\tred_mod_pct\tir_mod_pct\tbeat_rise_ms\tbeat_width_ms\tbeat_normalized_area\tbeat_accepted\tbeat_total\tbeat_state\n");
         }catch(IOException e){closeWriter();detail.setText("Archivio non disponibile: "+e);return;}
         for(int t:wanted){try{
             Sensor s=find(t);
@@ -152,13 +152,17 @@ public final class BioActivity extends Activity implements SensorEventListener {
             Channel red=channels.get(65572),ir=channels.get(65571);
             trend=PulseAnalysis.pairTrend(red.times(),red.vals(),ir.times(),ir.vals());
             PulseAnalysis.OpticalPair pair=trend.latest;
+            beats=BeatLab.analyze(red.times(),red.vals(),ir.times(),ir.vals(),pair.bpm);
             boolean fresh=!running||SystemClock.elapsedRealtimeNanos()-Math.min(red.last,ir.last)<2_000_000_000L;
             b.append("R ottico RMS/DC (rosso / IR): ").append(fresh?fmt(pair.ratio,4):"—").append("\n").append(fresh?trend.state:"Flussi non recenti").append("\n");
             b.append("R mediano: ").append(fresh?fmt(trend.medianR,4):"—").append(" • dispersione ").append(fresh?fmt(trend.spreadPct,1):"—").append("%\nFinestre valide: ").append(trend.accepted).append("/").append(trend.available).append(" (sovrapposte, non indipendenti)\n");
             if(fresh&&Double.isFinite(pair.ratio))b.append("AC/DC rosso ").append(fmt(pair.redACDC,3)).append("% • IR ").append(fmt(pair.irACDC,3)).append("%\nCoerenza ").append(fmt(pair.coherence,2)).append("\n");
             PulseAnalysis.Shape shape=fresh&&trend.stable?PulseAnalysis.shape(pair.irWave,pair.bpm):new PulseAnalysis.Shape();
             if(shape.cycles>=5)b.append("Forma IR filtrata: salita ").append(fmt(shape.riseMs,0)).append(" ms • larghezza a metà ").append(fmt(shape.widthMs,0)).append(" ms • ").append(shape.cycles).append(" cicli\n");
-            b.append("SpO₂ e pressione: non calibrate. Nessuna conversione clinica.\n");
+            b.append("R battito-battito v022: ").append(fresh?fmt(beats.ratio,4):"—").append(" • MAD ").append(fresh?fmt(beats.madPct,1):"—").append("%\n");
+            b.append("Cicli accettati ").append(beats.accepted).append("/").append(beats.total).append(" • somiglianza ").append(fresh?fmt(beats.template,3):"—").append("\n").append(fresh?beats.state:"Flussi non recenti").append("\n");
+            if(fresh&&Double.isFinite(beats.ratio))b.append("Polso per ciclo ").append(fmt(beats.bpm,1)).append(" bpm • salita ").append(fmt(beats.riseMs,0)).append(" ms • larghezza ").append(fmt(beats.widthMs,0)).append(" ms\n");
+            b.append("SpO₂ e pressione: non calibrate. R v022 e RMS/DC sono definizioni distinte; non usare la stessa curva.\n");
             if(running&&fresh&&pair.endNs>0&&pair.endNs!=featureLast){recordFeatures(pair,trend,shape);}
             b.append("Aggiornamenti registrati validi/stabili: ").append(validWindows).append("/").append(stableWindows).append("\n");
         }
@@ -230,7 +234,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         featureLast=p.endNs;if(features==null)return;
         if(Double.isFinite(p.ratio))validWindows++;if(t.stable)stableWindows++;
         try{
-            features.write(p.endNs+"\t"+System.currentTimeMillis()+"\t"+number(p.ratio)+"\t"+number(t.medianR)+"\t"+number(t.spreadPct)+"\t"+number(p.coherence)+"\t"+number(p.redACDC)+"\t"+number(p.irACDC)+"\t"+number(p.bpm)+"\t"+t.accepted+"\t"+t.available+"\t"+t.stable+"\t"+number(sh.riseMs)+"\t"+number(sh.widthMs)+"\t"+number(sh.amplitude)+"\t"+sh.cycles+"\t"+tsv(t.state)+"\n");features.flush();
+            features.write(p.endNs+"\t"+System.currentTimeMillis()+"\t"+number(p.ratio)+"\t"+number(t.medianR)+"\t"+number(t.spreadPct)+"\t"+number(p.coherence)+"\t"+number(p.redACDC)+"\t"+number(p.irACDC)+"\t"+number(p.bpm)+"\t"+t.accepted+"\t"+t.available+"\t"+t.stable+"\t"+number(sh.riseMs)+"\t"+number(sh.widthMs)+"\t"+number(sh.amplitude)+"\t"+sh.cycles+"\t"+tsv(t.state)+"\t"+number(beats.ratio)+"\t"+number(beats.madPct)+"\t"+number(beats.template)+"\t"+number(beats.bpm)+"\t"+number(beats.redMod)+"\t"+number(beats.irMod)+"\t"+number(beats.riseMs)+"\t"+number(beats.widthMs)+"\t"+number(beats.area)+"\t"+beats.accepted+"\t"+beats.total+"\t"+tsv(beats.state)+"\n");features.flush();
         }catch(IOException e){issue+="Errore archivio indici ottici\n";try{features.close();}catch(IOException ignored){}features=null;}
     }
     private String number(double n){return Double.isFinite(n)?Double.toString(n):"";}
@@ -245,8 +249,8 @@ public final class BioActivity extends Activity implements SensorEventListener {
             i.putExtra(Intent.EXTRA_TITLE,exportFile.getName());startActivityForResult(i,202);
         }}).setNegativeButton("Chiudi",null).show();
     }
-    private static final String[] PAIR_HEADER={"session_csv","reference_epoch_ms","reference_type","reference_value_1","reference_value_2","declared_offset_s","window_end_sensor_ns","window_offset_error_s","R_median","coherence","spread_pct","bpm_ppg","rise_ms_filtered","width_half_ms_filtered","amplitude_filtered","cycles","notes"};
-    private File pairFile(){return new File(dir(),"coppie_calibrazione_ricerca.tsv");}
+    private static final String[] PAIR_HEADER={"session_csv","reference_epoch_ms","reference_type","reference_value_1","reference_value_2","declared_offset_s","window_end_sensor_ns","window_offset_error_s","R_median","coherence","spread_pct","bpm_ppg","rise_ms_filtered","width_half_ms_filtered","amplitude_filtered","cycles","notes","beat_R_v022","beat_mad_pct","beat_template_corr","beat_bpm","red_mod_pct","ir_mod_pct","beat_rise_ms","beat_width_ms","beat_normalized_area","beat_accepted","beat_total"};
+    private File pairFile(){return new File(dir(),"coppie_calibrazione_ricerca_v022.tsv");}
     private String[] matchFeatures(File session,String delay)throws IOException{
         if(delay.isEmpty())return null;
         File featureFile=new File(dir(),session.getName()+".features.tsv");
@@ -262,13 +266,13 @@ public final class BioActivity extends Activity implements SensorEventListener {
             in.readLine();String line;
             while((line=in.readLine())!=null){
                 String[] x=line.split("\t",-1);
-                if(x.length<17||!"true".equals(x[11])||x[3].isEmpty())continue;
+                if(x.length<29||!"true".equals(x[11])||x[3].isEmpty()||x[17].isEmpty())continue;
                 long g=Math.abs(Long.parseLong(x[0])-target);
                 if(g<gap){gap=g;best=x;}
             }
         }
         if(best==null||gap>5_000_000_000L)return null;
-        String[] result=Arrays.copyOf(best,18);result[17]=Double.toString(gap/1e9);return result;
+        String[] result=Arrays.copyOf(best,30);result[29]=Double.toString(gap/1e9);return result;
     }
     private boolean appendPair(File session,String type,String a,String b,String delay,String notes)throws IOException{
         if(a.isEmpty()||delay.isEmpty()||notes.trim().isEmpty())return false;
@@ -278,7 +282,7 @@ public final class BioActivity extends Activity implements SensorEventListener {
         try(Writer out=new OutputStreamWriter(new FileOutputStream(outFile,true),"UTF-8")){
             if(header)out.write(android.text.TextUtils.join("\t",PAIR_HEADER)+"\n");
             // Timing is only approximate (manually declared offset). No clinical validation.
-            out.write(android.text.TextUtils.join("\t",new String[]{session.getName(),""+System.currentTimeMillis(),type,a,b,delay,x[0],x[17]==null?"":x[17],x[3],x[5],x[4],x[8],x[12],x[13],x[14],x[15],tsv(notes)})+"\n");
+            out.write(android.text.TextUtils.join("\t",new String[]{session.getName(),""+System.currentTimeMillis(),type,a,b,delay,x[0],x[29]==null?"":x[29],x[3],x[5],x[4],x[8],x[12],x[13],x[14],x[15],tsv(notes),x[17],x[18],x[19],x[20],x[21],x[22],x[23],x[24],x[25],x[26],x[27]})+"\n");
         }
         return true;
     }
