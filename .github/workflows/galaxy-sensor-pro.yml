@@ -1,7 +1,7 @@
-name: Galaxy Sensor Pro 021 APK
+name: Galaxy Sensor Pro 022 APK
 on:
   push:
-    branches: [galaxy-sensor-pro-021]
+    branches: [galaxy-sensor-pro-022]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,8 +25,9 @@ jobs:
       - name: Pulse analysis synthetic unit tests
         run: |
           mkdir -p build/algorithm
-          javac -encoding UTF-8 -d build/algorithm app/src/main/java/it/galaxysensorpro/PulseAnalysis.java
+          javac -encoding UTF-8 -d build/algorithm app/src/main/java/it/galaxysensorpro/PulseAnalysis.java app/src/main/java/it/galaxysensorpro/BeatLab.java
           java -cp build/algorithm it.galaxysensorpro.PulseAnalysis
+          java -cp build/algorithm it.galaxysensorpro.BeatLab
       - name: Compile and verify APK
         shell: bash
         run: |
@@ -44,12 +45,12 @@ jobs:
           (cd build/dex && zip -j ../unsigned.apk classes*.dex)
           "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
           keytool -genkeypair -keystore build/test.jks -storepass android -keypass android -alias diagnostic -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Galaxy Sensor Pro Diagnostic" -noprompt
-          "$BT/apksigner" sign --ks build/test.jks --ks-key-alias diagnostic --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out dist/GalaxySensorPro_0.2.1.apk build/aligned.apk
-          "$BT/zipalign" -c -v 4 dist/GalaxySensorPro_0.2.1.apk
-          "$BT/apksigner" verify --verbose --print-certs --min-sdk-version 23 dist/GalaxySensorPro_0.2.1.apk
-          "$BT/aapt2" dump badging dist/GalaxySensorPro_0.2.1.apk
-          "$BT/aapt2" dump permissions dist/GalaxySensorPro_0.2.1.apk
-          (cd dist && sha256sum GalaxySensorPro_0.2.1.apk > GalaxySensorPro_0.2.1.apk.sha256)
+          "$BT/apksigner" sign --ks build/test.jks --ks-key-alias diagnostic --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out dist/GalaxySensorPro_0.2.2.apk build/aligned.apk
+          "$BT/zipalign" -c -v 4 dist/GalaxySensorPro_0.2.2.apk
+          "$BT/apksigner" verify --verbose --print-certs --min-sdk-version 23 dist/GalaxySensorPro_0.2.2.apk
+          "$BT/aapt2" dump badging dist/GalaxySensorPro_0.2.2.apk
+          "$BT/aapt2" dump permissions dist/GalaxySensorPro_0.2.2.apk
+          (cd dist && sha256sum GalaxySensorPro_0.2.2.apk > GalaxySensorPro_0.2.2.apk.sha256)
       - name: Save exact build sources
         run: |
           mkdir -p dist/source
@@ -57,6 +58,6 @@ jobs:
           cp ../.github/workflows/galaxy-sensor-pro.yml dist/source/galaxy-sensor-pro.yml
       - uses: actions/upload-artifact@v4
         with:
-          name: GalaxySensorPro-0.2.1
+          name: GalaxySensorPro-0.2.2
           path: galaxy-sensor-pro/dist/
           if-no-files-found: error
