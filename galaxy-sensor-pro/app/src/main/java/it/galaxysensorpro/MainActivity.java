@@ -38,7 +38,7 @@ import java.util.Locale;
 
 /** Diagnostic only. No private API bypass, network access, or medical estimates. */
 public final class MainActivity extends Activity implements SensorEventListener {
-    private static final String VERSION = "0.2.1";
+    private static final String VERSION = "0.2.2";
     private static final String SAMSUNG_PPG = "com.samsung.permission.SSENSOR_HRM_RAW_PPG";
     private static final int REQUEST_BODY = 100;
     private static final int REQUEST_STEPS = 101, EXPORT_CSV = 102;
