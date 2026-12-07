@@ -81,7 +81,7 @@ public final class CampaignActivity extends Activity implements SensorEventListe
         slot=test?0:next();
         if(!test){
             if(!dryPassed()||slot>LIMIT)return;
-            if(val(instrument).isEmpty()||val(arm).isEmpty()||val(hand).isEmpty()||val(arm).equalsIgnoreCase(val(hand))||!setup.isChecked()){status.setText("Completa i dati dello strumento, braccio e mano opposti, e conferma la postura.");return;}
+            if(val(instrument).isEmpty()||!val(arm).matches("(?i)destro|sinistro")||!val(hand).matches("(?i)destra|sinistra|destro|sinistro")||val(arm).substring(0,3).equalsIgnoreCase(val(hand).substring(0,3))||!setup.isChecked()){status.setText("Completa i dati dello strumento, braccio e mano opposti, e conferma la postura.");return;}
             if(slot>=9){File prev=new File(root,"slot_08");if(System.currentTimeMillis()-prev.lastModified()<WEEK){status.setText("Blocco differito: attendi almeno 7 giorni dall'ottavo tentativo.");return;}}
             if(slot>1){File prev=new File(root,String.format(Locale.US,"slot_%02d",slot-1));if(System.currentTimeMillis()-prev.lastModified()<60000){status.setText("Attendi almeno un minuto dall'ultimo tentativo.");return;}}
         }
@@ -93,9 +93,9 @@ public final class CampaignActivity extends Activity implements SensorEventListe
         try{
             store();
             writer=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(new File(dir,"signals.csv")),"UTF-8"),65536);
-            writer.write("timestamp_ns,sensor_type,sensor_name,v0,v1,v2,accuracy\n");
+            writer.write("timestamp_ns,elapsed_ns,sensor_type,accuracy,channel_count,values_semicolon_separated\n");
             startNs=SystemClock.elapsedRealtimeNanos();phase=1;
-            for(int j=0;j<TYPES.length;j++){Sensor s=sm.getDefaultSensor(TYPES[j]);if(s==null){finishCapture(true,"Sensore assente: "+NAMES[j]);return;}meta.setProperty("sensor_"+NAMES[j],s.getName());meta.setProperty("vendor_"+NAMES[j],s.getVendor());if(!sm.registerListener(this,s,10000)){finishCapture(true,"Registrazione negata: "+NAMES[j]);return;}}
+            for(int j=0;j<TYPES.length;j++){Sensor s=null;for(Sensor candidate:sm.getSensorList(Sensor.TYPE_ALL)){if(candidate.getType()==TYPES[j]){s=candidate;break;}}if(s==null){finishCapture(true,"Sensore assente: "+NAMES[j]);return;}meta.setProperty("sensor_"+NAMES[j],s.getName());meta.setProperty("vendor_"+NAMES[j],s.getVendor());if(!sm.registerListener(this,s,10000)){finishCapture(true,"Registrazione negata: "+NAMES[j]);return;}}
             handler.post(tick);refresh();
         }catch(Exception e){finishCapture(true,"Errore acquisizione: "+e.getClass().getSimpleName());}
     }
@@ -107,7 +107,7 @@ public final class CampaignActivity extends Activity implements SensorEventListe
         if(last[j]>0&&e.timestamp<=last[j])bad[j]++;
         if(first[j]==0)first[j]=e.timestamp;else gap[j]=Math.max(gap[j],e.timestamp-last[j]);last[j]=e.timestamp;count[j]++;
         for(int k=0;k<n;k++)if(Float.isNaN(e.values[k])||Float.isInfinite(e.values[k]))bad[j]++;
-        try{writer.write(e.timestamp+","+TYPES[j]+","+NAMES[j]+","+e.values[0]+","+(n==3?Float.toString(e.values[1]):"")+","+(n==3?Float.toString(e.values[2]):"")+","+e.accuracy+"\n");}catch(IOException ex){writeError=true;finishCapture(true,"Errore scrittura");}
+        try{StringBuilder line=new StringBuilder();line.append(e.timestamp).append(',').append(e.timestamp-first[j]).append(',').append(TYPES[j]).append(',').append(e.accuracy).append(',').append(e.values.length).append(',');for(int k=0;k<e.values.length;k++){if(k>0)line.append(';');line.append(e.values[k]);}line.append('\n');writer.write(line.toString());}catch(IOException ex){writeError=true;finishCapture(true,"Errore scrittura");}
     }
     @Override public void onAccuracyChanged(Sensor s,int accuracy){}
     void finishCapture(boolean abort,String reason){
@@ -121,6 +121,7 @@ public final class CampaignActivity extends Activity implements SensorEventListe
             transportOK&=ok;meta.setProperty(NAMES[j]+"_count",Integer.toString(count[j]));meta.setProperty(NAMES[j]+"_rate",Double.toString(rate));meta.setProperty(NAMES[j]+"_gap_ns",Long.toString(gap[j]));meta.setProperty(NAMES[j]+"_bad",Integer.toString(bad[j]));meta.setProperty(NAMES[j]+"_first_ns",Long.toString(first[j]));meta.setProperty(NAMES[j]+"_last_ns",Long.toString(last[j]));
             info.append("\n").append(NAMES[j]).append(": ").append(String.format(Locale.US,"%.1f Hz, %d campioni, %s",rate,count[j],ok?"OK":"NON OK"));
         }
+        if(transportOK){markerNs=Long.MAX_VALUE;for(long t:last)markerNs=Math.min(markerNs,t);}
         meta.setProperty("capture_start_ns",Long.toString(startNs));meta.setProperty("capture_end_ns",Long.toString(endNs));meta.setProperty("ppg_marker_ns",Long.toString(markerNs));meta.setProperty("transport_ok",Boolean.toString(transportOK));meta.setProperty("capture_note",reason);
         status.setText((transportOK?"Flussi acquisiti. Non è verifica fisiologica.":"Acquisizione incompleta.")+info);
         if(technical||!transportOK){complete(transportOK?"TECHNICAL_TRANSPORT_OK":"CAPTURE_FAILED");return;}
